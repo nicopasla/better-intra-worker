@@ -89,8 +89,6 @@ const STATIC_SEGMENTS = new Set([
   "hide",
   "campus",
   "students",
-  "pisciners",
-  "piscines",
   "settings",
   "history",
   "restore",

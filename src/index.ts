@@ -44,8 +44,6 @@ import { handleClusterOccupancy } from "./handlers/cluster-occupancy";
 import { handleSeatReports, handleSeatHistory } from "./handlers/seat-reports";
 import {
   handleStudentsList,
-  handlePiscinersList,
-  handlePiscinesList,
   handleFutureStudentsList,
   handleFutureStudentsRefresh,
 } from "./handlers/students";
@@ -303,20 +301,6 @@ const worker = {
         loginParam,
         existingData,
       );
-    }
-
-    if (url.pathname === "/api/v1/pisciners") {
-      return handlePiscinersList(
-        request,
-        env,
-        origin,
-        loginParam,
-        existingData,
-      );
-    }
-
-    if (url.pathname === "/api/v1/piscines") {
-      return handlePiscinesList(request, env, origin, loginParam, existingData);
     }
 
     if (url.pathname === "/api/v1/private/settings") {
