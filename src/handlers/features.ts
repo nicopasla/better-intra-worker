@@ -108,60 +108,31 @@ function getCookie(request: Request, name: string): string | null {
   return null;
 }
 
+/** daisyUI shell (Tailwind + daisyUI browser CDN, no build step). */
 function page(title: string, body: string, email: string): Response {
   const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · Better Intra admin</title>
-<style>
-  :root { color-scheme: light dark; --bg:#f4f5f7; --card:#fff; --text:#16181d; --muted:#6b7280; --line:#e3e5ea; --accent:#00babc; --danger:#d8636f; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#15171c; --card:#1e212a; --text:#e8ebf1; --muted:#9aa2b1; --line:#2b2f3a; } }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:28px 16px; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-  main { max-width: 920px; margin: 0 auto; }
-  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:18px; }
-  h1 { margin:0; font-size:1.25rem; }
-  nav { display:flex; gap:6px; margin-left:auto; }
-  nav a { color:inherit; text-decoration:none; padding:5px 12px; border-radius:10px; border:1px solid var(--line); }
-  nav a:hover, nav a[aria-current="page"] { background: color-mix(in srgb, currentColor 8%, transparent); }
-  .who { color:var(--muted); font-size:.8rem; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:14px; }
-  .stats { display:flex; gap:24px; flex-wrap:wrap; }
-  .stat b { display:block; font-size:1.4rem; }
-  .stat span { color:var(--muted); font-size:.78rem; text-transform:uppercase; letter-spacing:.04em; }
-  .feature { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
-  .feature:last-child { border-bottom:0; }
-  .feature .meta { flex:1 1 14rem; min-width:0; }
-  .feature .meta b { display:block; }
-  .feature .meta span { color:var(--muted); font-size:.82rem; }
-  form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0; }
-  input[type=text] { flex:1 1 12rem; min-width:0; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:transparent; color:inherit; font:inherit; }
-  button { padding:8px 14px; border-radius:10px; border:0; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
-  button.ghost { background:transparent; border:1px solid var(--line); color:inherit; }
-  button.danger { background:transparent; border:1px solid color-mix(in srgb, var(--danger) 45%, transparent); color:var(--danger); }
-  button.small { padding:4px 10px; font-size:.78rem; }
-  table { width:100%; border-collapse:collapse; }
-  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
-  td code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
-  .empty { color:var(--muted); padding:8px 0; }
-  .note { color:var(--muted); font-size:.85rem; }
-  .back { display:inline-block; margin-bottom:12px; color:var(--muted); text-decoration:none; font-size:.85rem; }
-  .back:hover { color:inherit; }
-</style>
+<script>
+  document.documentElement.dataset.theme =
+    matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
 </head>
-<body>
-<main>
-<header>
-  <h1>Better Intra admin</h1>
-  <nav>
-    <a href="/admin"${title === "Features" ? ' aria-current="page"' : ""}>Features</a>
-    <a href="/admin/logs"${title === "Logs" ? ' aria-current="page"' : ""}>Logs</a>
-  </nav>
-  <div class="who">${escapeHtml(email)}</div>
-</header>
+<body class="min-h-screen bg-base-200">
+<main class="mx-auto w-full max-w-4xl p-4 sm:p-6">
+  <header class="mb-4 flex flex-wrap items-center gap-2 rounded-box border border-base-300 bg-base-100 px-3 py-2 shadow-sm">
+    <span class="mr-auto text-base font-semibold">Better Intra admin</span>
+    <nav class="flex items-center gap-1">
+      <a class="btn btn-ghost btn-sm" href="/admin"${title === "Features" ? ' aria-current="page"' : ""}>Features</a>
+      <a class="btn btn-ghost btn-sm" href="/admin/logs"${title === "Logs" ? ' aria-current="page"' : ""}>Logs</a>
+    </nav>
+    <span class="w-full truncate text-xs opacity-60 sm:w-auto">${escapeHtml(email)}</span>
+  </header>
 ${body}
 </main>
 </body>
@@ -201,9 +172,8 @@ async function featureRows(env: Env): Promise<FeatureRow[]> {
         GROUP BY s.feature`,
     )
     .all<FeatureRow>();
-  const known = new Map((rows.results ?? []).map((r) => [r.feature, r]));
+  const known = new Map((rows.results ?? []).map((row) => [row.feature, row]));
 
-  // Features that were never toggled still show up, enabled by default.
   for (const feature of FEATURES) {
     if (!known.has(feature.id)) {
       const count = await env.better_intra_d1
@@ -217,31 +187,42 @@ async function featureRows(env: Env): Promise<FeatureRow[]> {
       });
     }
   }
-  return [...known.values()].sort((a, b) => a.feature.localeCompare(b.feature));
+  return [...known.values()].sort((a, b) =>
+    a.feature.localeCompare(b.feature),
+  );
 }
 
 async function dashboard(env: Env, email: string, csrf: string): Promise<Response> {
   const rows = await featureRows(env);
   const body = `
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 10px">Beta features</h1>
-  <p class="note" style="margin:0 0 8px">Each feature has its own allowlist and kill switch. Disabling one hides it for everyone, allowlist included.</p>
-  ${rows
-    .map((row) => {
-      const meta = FEATURES.find((f) => f.id === row.feature);
-      const enabled = Boolean(row.enabled);
-      return `<div class="feature">
-        <div class="meta"><b>${escapeHtml(meta?.label ?? row.feature)}</b><span>${escapeHtml(meta?.description ?? "")} · ${row.count} ${row.count === 1 ? "user" : "users"}</span></div>
-        <a class="back" href="/admin/f/${encodeURIComponent(row.feature)}">Manage</a>
-        <form method="post" action="/admin/f/${encodeURIComponent(row.feature)}/toggle">
-          ${csrfField(csrf)}
-          <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}">
-          <button class="small ${enabled ? "danger" : ""}" type="submit">${enabled ? "Disable" : "Enable"}</button>
-        </form>
-      </div>`;
-    })
-    .join("")}
-</div>`;
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body gap-3">
+    <h2 class="card-title text-base">Beta features</h2>
+    <p class="text-sm opacity-70">Each feature has its own allowlist and kill switch. Disabling one hides it for everyone, allowlist included.</p>
+    <ul class="divide-y divide-base-300">
+      ${rows
+        .map((row) => {
+          const meta = FEATURES.find((feature) => feature.id === row.feature);
+          const enabled = Boolean(row.enabled);
+          return `<li class="flex flex-col gap-3 py-3 sm:flex-row sm:items-center">
+            <div class="min-w-0 flex-1">
+              <div class="font-semibold">${escapeHtml(meta?.label ?? row.feature)}</div>
+              <div class="text-sm opacity-70">${escapeHtml(meta?.description ?? "")} · ${row.count} ${row.count === 1 ? "user" : "users"}</div>
+            </div>
+            <div class="flex flex-col gap-2 sm:flex-row">
+              <a class="btn btn-outline btn-sm" href="/admin/f/${encodeURIComponent(row.feature)}">Manage</a>
+              <form method="post" action="/admin/f/${encodeURIComponent(row.feature)}/toggle">
+                ${csrfField(csrf)}
+                <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}">
+                <button class="btn btn-sm ${enabled ? "btn-error btn-outline" : "btn-primary"}" type="submit">${enabled ? "Disable" : "Enable"}</button>
+              </form>
+            </div>
+          </li>`;
+        })
+        .join("")}
+    </ul>
+  </div>
+</section>`;
   return page("Features", body, email);
 }
 
@@ -271,45 +252,63 @@ async function featurePage(
     }>();
 
   const body = `
-<a class="back" href="/admin">← All features</a>
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 6px">${escapeHtml(meta.label)}</h1>
-  <p class="note" style="margin:0 0 12px">${escapeHtml(meta.description)}</p>
-  <form method="post" action="/admin/f/${encodeURIComponent(id)}/toggle">
-    ${csrfField(csrf)}
-    <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}">
-    <button class="${enabled ? "danger" : ""}" type="submit">${enabled ? "Disable for everyone" : "Enable for everyone"}</button>
-    <span class="note">${enabled ? "Currently on" : "Currently off"}</span>
-  </form>
-</div>
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 10px">Add a user</h1>
-  <form method="post" action="/admin/f/${encodeURIComponent(id)}/add">
-    ${csrfField(csrf)}
-    <input type="text" name="login" placeholder="42 login" autocomplete="off" required>
-    <input type="text" name="note" placeholder="note (optional)" autocomplete="off" maxlength="${MAX_NOTE_LENGTH}">
-    <button type="submit">Add</button>
-  </form>
-</div>
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 10px">Users (${rows.results?.length ?? 0})</h1>
-  ${
-    rows.results?.length
-      ? `<table><thead><tr><th>Login</th><th>Added</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>
-        ${rows.results
-          .map(
-            (row) => `<tr><td><code>${escapeHtml(row.login)}</code></td><td>${when(row.added_at)}</td><td>${escapeHtml(row.added_by ?? "")}</td><td>${escapeHtml(row.note ?? "")}</td><td>
-              <form method="post" action="/admin/f/${encodeURIComponent(id)}/remove">
-                ${csrfField(csrf)}
-                <input type="hidden" name="login" value="${escapeHtml(row.login)}">
-                <button class="danger small" type="submit">Remove</button>
-              </form></td></tr>`,
-          )
-          .join("")}
-      </tbody></table>`
-      : '<div class="empty">Nobody yet.</div>'
-  }
-</div>`;
+<a class="link link-hover mb-3 inline-block text-sm opacity-70" href="/admin">← All features</a>
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body gap-3">
+    <h2 class="card-title text-base">${escapeHtml(meta.label)}</h2>
+    <p class="text-sm opacity-70">${escapeHtml(meta.description)}</p>
+    <form class="flex flex-wrap items-center gap-2" method="post" action="/admin/f/${encodeURIComponent(id)}/toggle">
+      ${csrfField(csrf)}
+      <input type="hidden" name="enabled" value="${enabled ? "0" : "1"}">
+      <button class="btn btn-sm ${enabled ? "btn-error btn-outline" : "btn-primary"}" type="submit">${enabled ? "Disable for everyone" : "Enable for everyone"}</button>
+      <span class="text-sm opacity-70">${enabled ? "Currently on" : "Currently off"}</span>
+    </form>
+  </div>
+</section>
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body gap-3">
+    <h2 class="card-title text-base">Add a user</h2>
+    <form class="flex flex-col gap-2 sm:flex-row" method="post" action="/admin/f/${encodeURIComponent(id)}/add">
+      ${csrfField(csrf)}
+      <input class="input input-bordered w-full sm:flex-1" type="text" name="login" placeholder="42 login" autocomplete="off" required>
+      <input class="input input-bordered w-full sm:flex-1" type="text" name="note" placeholder="note (optional)" autocomplete="off" maxlength="${MAX_NOTE_LENGTH}">
+      <button class="btn btn-primary" type="submit">Add</button>
+    </form>
+  </div>
+</section>
+<section class="card border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body gap-3">
+    <h2 class="card-title text-base">Users (${rows.results?.length ?? 0})</h2>
+    ${
+      rows.results?.length
+        ? `<div class="overflow-x-auto">
+            <table class="table table-zebra table-sm">
+              <thead><tr><th>Login</th><th>Added</th><th>By</th><th>Note</th><th class="text-right"></th></tr></thead>
+              <tbody>
+                ${rows.results
+                  .map(
+                    (row) => `<tr>
+                      <td><code class="text-xs">${escapeHtml(row.login)}</code></td>
+                      <td class="whitespace-nowrap text-xs opacity-70">${when(row.added_at)}</td>
+                      <td class="text-xs opacity-70">${escapeHtml(row.added_by ?? "")}</td>
+                      <td class="text-xs">${escapeHtml(row.note ?? "")}</td>
+                      <td class="text-right">
+                        <form method="post" action="/admin/f/${encodeURIComponent(id)}/remove">
+                          ${csrfField(csrf)}
+                          <input type="hidden" name="login" value="${escapeHtml(row.login)}">
+                          <button class="btn btn-error btn-outline btn-xs" type="submit">Remove</button>
+                        </form>
+                      </td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : '<p class="text-sm opacity-60">Nobody yet.</p>'
+    }
+  </div>
+</section>`;
   return page("Features", body, email);
 }
 
@@ -327,20 +326,33 @@ async function logsPage(env: Env, email: string): Promise<Response> {
     }>();
 
   const body = `
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 10px">Admin log</h1>
-  ${
-    rows.results?.length
-      ? `<table><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody>
-        ${rows.results
-          .map(
-            (row) => `<tr><td>${when(row.created_at)}</td><td>${escapeHtml(row.actor)}</td><td>${escapeHtml(row.action)}</td><td><code>${escapeHtml(row.target ?? "")}</code></td><td>${escapeHtml(row.detail ?? "")}</td></tr>`,
-          )
-          .join("")}
-      </tbody></table>`
-      : '<div class="empty">No entries yet.</div>'
-  }
-</div>`;
+<section class="card border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body gap-3">
+    <h2 class="card-title text-base">Admin log</h2>
+    ${
+      rows.results?.length
+        ? `<div class="overflow-x-auto">
+            <table class="table table-zebra table-sm">
+              <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+              <tbody>
+                ${rows.results
+                  .map(
+                    (row) => `<tr>
+                      <td class="whitespace-nowrap text-xs opacity-70">${when(row.created_at)}</td>
+                      <td class="text-xs">${escapeHtml(row.actor)}</td>
+                      <td class="text-xs">${escapeHtml(row.action)}</td>
+                      <td><code class="text-xs">${escapeHtml(row.target ?? "")}</code></td>
+                      <td class="text-xs">${escapeHtml(row.detail ?? "")}</td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : '<p class="text-sm opacity-60">No entries yet.</p>'
+    }
+  </div>
+</section>`;
   return page("Logs", body, email);
 }
 
@@ -362,7 +374,9 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   const featureMatch = path.match(
     /^\/admin\/f\/([^/]+)(?:\/(add|remove|toggle))?$/,
   );
-  const featureId = featureMatch?.[1] ? decodeURIComponent(featureMatch[1]) : null;
+  const featureId = featureMatch?.[1]
+    ? decodeURIComponent(featureMatch[1])
+    : null;
   const action = featureMatch?.[2] ?? null;
 
   if (request.method === "POST") {
@@ -398,9 +412,7 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         const login = normalizeLogin(form.get("login"));
         if (login) {
           await env.better_intra_d1
-            .prepare(
-              "DELETE FROM user_features WHERE login = ? AND feature = ?",
-            )
+            .prepare("DELETE FROM user_features WHERE login = ? AND feature = ?")
             .bind(login, featureId)
             .run();
           await logAction(env, email, `${featureId}.remove`, login, null);
