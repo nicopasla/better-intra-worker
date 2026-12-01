@@ -91,10 +91,9 @@ const worker = {
   ): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin");
-    const isAdmin =
-      url.hostname === "admin.betterintra.com" ||
-      url.pathname === "/admin" ||
-      url.pathname.startsWith("/admin/");
+    // Admin is only served on its own hostname so the Access-protected edge
+    // cannot be bypassed through api.betterintra.com.
+    const isAdmin = url.hostname === "admin.betterintra.com";
 
     if (
       !isAdmin &&
