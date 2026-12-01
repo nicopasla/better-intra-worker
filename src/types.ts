@@ -21,6 +21,8 @@ export interface Env {
   MOBILITYTWIN_TOKEN?: string;
   RELAY_URL?: string;
   RELAY_KEY?: string;
+  /** Comma-separated emails allowed into the admin site (Cloudflare Access). */
+  ADMIN_EMAILS?: string;
 }
 
 export interface SessionMeta {

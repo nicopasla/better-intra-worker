@@ -221,3 +221,31 @@ CREATE TABLE IF NOT EXISTS seat_component_events (
 
 CREATE INDEX IF NOT EXISTS idx_seat_component_events_seat
   ON seat_component_events (campus, host, created_at);
+
+-- Beta features (general) + admin audit (Better Intra admin site)
+CREATE TABLE IF NOT EXISTS user_features (
+  login TEXT NOT NULL,
+  feature TEXT NOT NULL,
+  added_by TEXT,
+  added_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  note TEXT,
+  PRIMARY KEY (login, feature)
+);
+
+CREATE TABLE IF NOT EXISTS feature_state (
+  feature TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
+  detail TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created
+  ON admin_audit (created_at DESC);

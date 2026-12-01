@@ -56,6 +56,13 @@
       "custom_domain": true,
       "enabled": true,
       "previews_enabled": false
+    },
+    {
+      "pattern": "admin.betterintra.com",
+      "zone_name": "betterintra.com",
+      "custom_domain": true,
+      "enabled": true,
+      "previews_enabled": false
     }
   ]
 }
