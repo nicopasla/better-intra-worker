@@ -1,5 +1,6 @@
 import { Env, UserData } from "../types";
 import { getBearerToken, jsonRes, textRes, validateSession } from "../utils";
+import { parseLogins } from "./custom-badges";
 
 /**
  * Beta features: a generic per-login allowlist with a global kill switch per
@@ -129,6 +130,7 @@ function page(title: string, body: string, email: string): Response {
     <span class="mr-auto text-base font-semibold">Better Intra admin</span>
     <nav class="flex items-center gap-1">
       <a class="btn btn-ghost btn-sm" href="/admin"${title === "Features" ? ' aria-current="page"' : ""}>Features</a>
+      <a class="btn btn-ghost btn-sm" href="/admin/badges"${title === "Badges" ? ' aria-current="page"' : ""}>Badges</a>
       <a class="btn btn-ghost btn-sm" href="/admin/logs"${title === "Logs" ? ' aria-current="page"' : ""}>Logs</a>
     </nav>
     <span class="w-full truncate text-xs opacity-60 sm:w-auto">${escapeHtml(email)}</span>
@@ -356,6 +358,182 @@ async function logsPage(env: Env, email: string): Promise<Response> {
   return page("Logs", body, email);
 }
 
+
+type BadgeRecord = {
+  badge: string;
+  label: string;
+  color: string | null;
+  icon: string | null;
+  tooltip: string | null;
+  sort: number;
+  logins: string | null;
+};
+
+function normalizeBadgeSlug(raw: unknown): string | null {
+  const value = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (!value || value.length > 32) return null;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(value)) return null;
+  return value;
+}
+
+const normalizeColor = (raw: unknown): string | null => {
+  const value = String(raw ?? "").trim();
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : null;
+};
+
+const normalizeIcon = (raw: unknown): string | null => {
+  const value = String(raw ?? "").trim();
+  return value ? value.slice(0, 8) : null;
+};
+
+const normalizeTooltip = (raw: unknown): string | null => {
+  const value = String(raw ?? "").trim();
+  return value ? value.slice(0, 160) : null;
+};
+
+function normalizeSort(raw: unknown): number {
+  const value = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(value) ? Math.max(0, Math.min(9999, value)) : 100;
+}
+
+async function badgeRows(env: Env): Promise<BadgeRecord[]> {
+  const rows = await env.better_intra_d1
+    .prepare(
+      "SELECT badge, label, color, icon, tooltip, sort, logins FROM custom_badges ORDER BY sort, badge",
+    )
+    .all<BadgeRecord>();
+  return rows.results ?? [];
+}
+
+/** Public badge reads are KV-cached for a minute; drop it after a change. */
+async function bustBadgeCache(env: Env): Promise<void> {
+  await env.BETTER_INTRA_KV.delete("CUSTOM_BADGES_TABLE").catch(() => {});
+}
+
+function swatch(color: string | null, icon: string | null): string {
+  const tint = color ?? "#00babc";
+  return `<span class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold" style="color:${escapeHtml(tint)};border-color:${escapeHtml(tint)}4d;background:${escapeHtml(tint)}1f">${escapeHtml(icon ?? "★")} ${escapeHtml(color ?? "no color")}</span>`;
+}
+
+async function badgesPage(env: Env, email: string, csrf: string): Promise<Response> {
+  const badges = await badgeRows(env);
+  const body = `
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <h2 class="card-title text-base">New badge</h2>
+    <form class="flex flex-col gap-2 sm:flex-row sm:flex-wrap" method="post" action="/admin/badges/add">
+      ${csrfField(csrf)}
+      <input class="input input-bordered input-sm w-full sm:w-40" type="text" name="badge" placeholder="slug (e.g. staff)" autocomplete="off" required>
+      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="label" placeholder="Label" autocomplete="off" required>
+      <input class="input input-bordered input-sm w-full sm:w-28" type="text" name="icon" placeholder="★" autocomplete="off" maxlength="8">
+      <input class="input input-bordered input-sm w-full sm:w-32" type="text" name="color" placeholder="#3366cc" autocomplete="off" maxlength="7">
+      <input class="input input-bordered input-sm w-full sm:w-24" type="number" name="sort" placeholder="10" min="0" max="9999">
+      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="tooltip" placeholder="Tooltip" autocomplete="off" maxlength="160">
+      <button class="btn btn-primary btn-sm" type="submit">Create</button>
+    </form>
+  </div>
+</section>
+<section class="card border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <h2 class="card-title text-base">Badges (${badges.length})</h2>
+    ${
+      badges.length
+        ? `<div class="w-full max-w-full overflow-x-auto">
+            <table class="table table-zebra table-sm">
+              <thead><tr><th>Badge</th><th>Label</th><th>Style</th><th>Sort</th><th>Owners</th><th class="text-right"></th></tr></thead>
+              <tbody>
+                ${badges
+                  .map(
+                    (row) => `<tr>
+                      <td><code class="text-xs">${escapeHtml(row.badge)}</code></td>
+                      <td class="text-sm">${escapeHtml(row.label)}</td>
+                      <td>${swatch(row.color, row.icon)}</td>
+                      <td class="text-xs opacity-70">${row.sort}</td>
+                      <td class="text-xs">${parseLogins(row.logins).length}</td>
+                      <td class="text-right"><a class="btn btn-outline btn-xs" href="/admin/badges/${encodeURIComponent(row.badge)}">Manage</a></td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : '<p class="text-sm opacity-60">No badges yet.</p>'
+    }
+  </div>
+</section>`;
+  return page("Badges", body, email);
+}
+
+async function badgePage(
+  env: Env,
+  email: string,
+  csrf: string,
+  slug: string,
+): Promise<Response> {
+  const row = await env.better_intra_d1
+    .prepare(
+      "SELECT badge, label, color, icon, tooltip, sort, logins FROM custom_badges WHERE badge = ? LIMIT 1",
+    )
+    .bind(slug)
+    .first<BadgeRecord>();
+  if (!row) return textRes("Badge not found", 404);
+
+  const owners = parseLogins(row.logins);
+  const body = `
+<a class="link link-hover mb-3 inline-block text-sm opacity-70" href="/admin/badges">← All badges</a>
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <h2 class="card-title text-base">${escapeHtml(row.label)}</h2>
+      <code class="text-xs opacity-70">${escapeHtml(row.badge)}</code>
+      ${swatch(row.color, row.icon)}
+    </div>
+    <form class="flex flex-col gap-2 sm:flex-row sm:flex-wrap" method="post" action="/admin/badges/${encodeURIComponent(row.badge)}/update">
+      ${csrfField(csrf)}
+      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="label" value="${escapeHtml(row.label)}" required>
+      <input class="input input-bordered input-sm w-full sm:w-28" type="text" name="icon" value="${escapeHtml(row.icon ?? "")}" maxlength="8">
+      <input class="input input-bordered input-sm w-full sm:w-32" type="text" name="color" value="${escapeHtml(row.color ?? "")}" maxlength="7">
+      <input class="input input-bordered input-sm w-full sm:w-24" type="number" name="sort" value="${row.sort}" min="0" max="9999">
+      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="tooltip" value="${escapeHtml(row.tooltip ?? "")}" maxlength="160">
+      <button class="btn btn-primary btn-sm" type="submit">Save</button>
+    </form>
+    <form method="post" action="/admin/badges/${encodeURIComponent(row.badge)}/delete" onsubmit="return confirm('Delete this badge for everyone?')">
+      ${csrfField(csrf)}
+      <button class="btn btn-error btn-outline btn-sm" type="submit">Delete badge</button>
+    </form>
+  </div>
+</section>
+<section class="card border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <h2 class="card-title text-base">Owners (${owners.length})</h2>
+    <form class="flex flex-col gap-2 sm:flex-row" method="post" action="/admin/badges/${encodeURIComponent(row.badge)}/owners/add">
+      ${csrfField(csrf)}
+      <input class="input input-bordered w-full sm:flex-1" type="text" name="login" placeholder="42 login" autocomplete="off" required>
+      <button class="btn btn-primary" type="submit">Add</button>
+    </form>
+    ${
+      owners.length
+        ? `<div class="flex flex-wrap gap-2">
+            ${owners
+              .map(
+                (login) => `<form class="flex items-center gap-1 rounded-lg border border-base-300 pl-2" method="post" action="/admin/badges/${encodeURIComponent(row.badge)}/owners/remove">
+                  ${csrfField(csrf)}
+                  <input type="hidden" name="login" value="${escapeHtml(login)}">
+                  <code class="text-xs">${escapeHtml(login)}</code>
+                  <button class="btn btn-ghost btn-xs" type="submit" title="Remove">✕</button>
+                </form>`,
+              )
+              .join("")}
+          </div>`
+        : '<p class="text-sm opacity-60">Nobody owns this badge yet.</p>'
+    }
+  </div>
+</section>`;
+  return page("Badges", body, email);
+}
+
 export async function handleAdmin(request: Request, env: Env): Promise<Response> {
   const email = isAdminEmail(request, env);
   if (!email) {
@@ -374,6 +552,13 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   const featureMatch = path.match(
     /^\/admin\/f\/([^/]+)(?:\/(add|remove|toggle))?$/,
   );
+  const badgeMatch = path.match(
+    /^\/admin\/badges\/([^/]+)(?:\/(update|delete|owners\/add|owners\/remove))?$/,
+  );
+  const badgeSlug = badgeMatch?.[1]
+    ? decodeURIComponent(badgeMatch[1])
+    : null;
+  const badgeAction = badgeMatch?.[2] ?? null;
   const featureId = featureMatch?.[1]
     ? decodeURIComponent(featureMatch[1])
     : null;
@@ -387,6 +572,91 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         status: 403,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
+    }
+
+    if (path === "/admin/badges/add") {
+      const slug = normalizeBadgeSlug(form.get("badge"));
+      const label = String(form.get("label") ?? "").trim().slice(0, 32);
+      if (!slug || !label) return redirect("/admin/badges");
+      await env.better_intra_d1
+        .prepare(
+          `INSERT INTO custom_badges (badge, label, color, icon, tooltip, sort, logins)
+           VALUES (?, ?, ?, ?, ?, ?, '')
+           ON CONFLICT(badge) DO UPDATE SET label = excluded.label, color = excluded.color, icon = excluded.icon, tooltip = excluded.tooltip, sort = excluded.sort`,
+        )
+        .bind(
+          slug,
+          label,
+          normalizeColor(form.get("color")),
+          normalizeIcon(form.get("icon")),
+          normalizeTooltip(form.get("tooltip")),
+          normalizeSort(form.get("sort")),
+        )
+        .run();
+      await bustBadgeCache(env);
+      await logAction(env, email, "badge.add", slug, label);
+      return redirect(`/admin/badges/${encodeURIComponent(slug)}`);
+    }
+
+    if (badgeSlug && badgeAction) {
+      const row = await env.better_intra_d1
+        .prepare("SELECT logins FROM custom_badges WHERE badge = ? LIMIT 1")
+        .bind(badgeSlug)
+        .first<{ logins: string | null }>();
+      if (!row) return textRes("Badge not found", 404);
+
+      if (badgeAction === "update") {
+        const label = String(form.get("label") ?? "").trim().slice(0, 32);
+        if (!label) return redirect(`/admin/badges/${encodeURIComponent(badgeSlug)}`);
+        await env.better_intra_d1
+          .prepare(
+            "UPDATE custom_badges SET label = ?, color = ?, icon = ?, tooltip = ?, sort = ? WHERE badge = ?",
+          )
+          .bind(
+            label,
+            normalizeColor(form.get("color")),
+            normalizeIcon(form.get("icon")),
+            normalizeTooltip(form.get("tooltip")),
+            normalizeSort(form.get("sort")),
+            badgeSlug,
+          )
+          .run();
+        await bustBadgeCache(env);
+        await logAction(env, email, "badge.update", badgeSlug, label);
+        return redirect(`/admin/badges/${encodeURIComponent(badgeSlug)}`);
+      }
+
+      if (badgeAction === "delete") {
+        await env.better_intra_d1
+          .prepare("DELETE FROM custom_badges WHERE badge = ?")
+          .bind(badgeSlug)
+          .run();
+        await bustBadgeCache(env);
+        await logAction(env, email, "badge.delete", badgeSlug, null);
+        return redirect("/admin/badges");
+      }
+
+      const login = normalizeLogin(form.get("login"));
+      const owners = parseLogins(row.logins);
+      if (login) {
+        const next =
+          badgeAction === "owners/add"
+            ? [...new Set([...owners, login])]
+            : owners.filter((value) => value !== login);
+        await env.better_intra_d1
+          .prepare("UPDATE custom_badges SET logins = ? WHERE badge = ?")
+          .bind(next.join(","), badgeSlug)
+          .run();
+        await bustBadgeCache(env);
+        await logAction(
+          env,
+          email,
+          `badge.${badgeAction === "owners/add" ? "owner.add" : "owner.remove"}`,
+          badgeSlug,
+          login,
+        );
+      }
+      return redirect(`/admin/badges/${encodeURIComponent(badgeSlug)}`);
     }
 
     if (featureId && isKnownFeature(featureId)) {
@@ -446,6 +716,8 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
 
   let response: Response;
   if (path === "/admin") response = await dashboard(env, email, csrf);
+  else if (path === "/admin/badges") response = await badgesPage(env, email, csrf);
+  else if (badgeSlug) response = await badgePage(env, email, csrf, badgeSlug);
   else if (path === "/admin/logs") response = await logsPage(env, email);
   else if (featureId && isKnownFeature(featureId))
     response = await featurePage(env, email, csrf, featureId);
