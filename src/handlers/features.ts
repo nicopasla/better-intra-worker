@@ -196,7 +196,7 @@ async function dashboard(env: Env, email: string, csrf: string): Promise<Respons
   const rows = await featureRows(env);
   const body = `
 <section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
-  <div class="card-body gap-3">
+  <div class="card-body min-w-0 gap-3">
     <h2 class="card-title text-base">Beta features</h2>
     <p class="text-sm opacity-70">Each feature has its own allowlist and kill switch. Disabling one hides it for everyone, allowlist included.</p>
     <ul class="divide-y divide-base-300">
@@ -209,7 +209,7 @@ async function dashboard(env: Env, email: string, csrf: string): Promise<Respons
               <div class="font-semibold">${escapeHtml(meta?.label ?? row.feature)}</div>
               <div class="text-sm opacity-70">${escapeHtml(meta?.description ?? "")} · ${row.count} ${row.count === 1 ? "user" : "users"}</div>
             </div>
-            <div class="flex flex-col gap-2 sm:flex-row">
+            <div class="flex flex-row gap-2">
               <a class="btn btn-outline btn-sm" href="/admin/f/${encodeURIComponent(row.feature)}">Manage</a>
               <form method="post" action="/admin/f/${encodeURIComponent(row.feature)}/toggle">
                 ${csrfField(csrf)}
@@ -254,7 +254,7 @@ async function featurePage(
   const body = `
 <a class="link link-hover mb-3 inline-block text-sm opacity-70" href="/admin">← All features</a>
 <section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
-  <div class="card-body gap-3">
+  <div class="card-body min-w-0 gap-3">
     <h2 class="card-title text-base">${escapeHtml(meta.label)}</h2>
     <p class="text-sm opacity-70">${escapeHtml(meta.description)}</p>
     <form class="flex flex-wrap items-center gap-2" method="post" action="/admin/f/${encodeURIComponent(id)}/toggle">
@@ -266,7 +266,7 @@ async function featurePage(
   </div>
 </section>
 <section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
-  <div class="card-body gap-3">
+  <div class="card-body min-w-0 gap-3">
     <h2 class="card-title text-base">Add a user</h2>
     <form class="flex flex-col gap-2 sm:flex-row" method="post" action="/admin/f/${encodeURIComponent(id)}/add">
       ${csrfField(csrf)}
@@ -277,11 +277,11 @@ async function featurePage(
   </div>
 </section>
 <section class="card border border-base-300 bg-base-100 shadow-sm">
-  <div class="card-body gap-3">
+  <div class="card-body min-w-0 gap-3">
     <h2 class="card-title text-base">Users (${rows.results?.length ?? 0})</h2>
     ${
       rows.results?.length
-        ? `<div class="overflow-x-auto">
+        ? `<div class="w-full max-w-full overflow-x-auto">
             <table class="table table-zebra table-sm">
               <thead><tr><th>Login</th><th>Added</th><th>By</th><th>Note</th><th class="text-right"></th></tr></thead>
               <tbody>
@@ -327,11 +327,11 @@ async function logsPage(env: Env, email: string): Promise<Response> {
 
   const body = `
 <section class="card border border-base-300 bg-base-100 shadow-sm">
-  <div class="card-body gap-3">
+  <div class="card-body min-w-0 gap-3">
     <h2 class="card-title text-base">Admin log</h2>
     ${
       rows.results?.length
-        ? `<div class="overflow-x-auto">
+        ? `<div class="w-full max-w-full overflow-x-auto">
             <table class="table table-zebra table-sm">
               <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
               <tbody>
