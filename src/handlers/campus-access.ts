@@ -105,7 +105,7 @@ async function persistCampus(
  * `/api/v1/me` cache → a live `/v2/me` call. The live call is the last resort
  * for accounts that logged in before campus tracking existed.
  */
-async function resolveCallerCampus(
+export async function resolveCallerCampus(
   env: Env,
   request: Request,
   hash: string,

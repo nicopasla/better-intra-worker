@@ -13,6 +13,7 @@ import { intraFetch } from "../rate";
 import { markCache } from "../metrics";
 import { getCustomAvatarMap } from "./custom-avatars";
 import { mintAvatarUrl } from "./avatar";
+import { resolveCallerCampus } from "./campus-access";
 
 const API_BASE = "https://api.intra.42.fr";
 const CDN_BASE = "https://cdn.intra.42.fr/users";
@@ -78,6 +79,19 @@ export async function handleClusterOccupancy(
   const campus = new URL(request.url).searchParams.get("campus") ?? "";
   if (!/^\d+$/.test(campus)) {
     return textRes("Invalid campus parameter", 400);
+  }
+
+  // Only the caller's own campus is ever scraped. Other campuses are refused
+  // even when a client asks for them explicitly, and an unresolved campus is
+  // refused too rather than falling back to a broader query.
+  const ownCampus = await resolveCallerCampus(
+    env,
+    request,
+    loginParam,
+    existingData,
+  );
+  if (ownCampus?.id == null || ownCampus.id !== Number(campus)) {
+    return jsonRes({ error: "campus_not_allowed" }, 403);
   }
 
   const now = Math.floor(Date.now() / 1000);
