@@ -11,7 +11,6 @@ import {
 } from "./handlers/settings";
 import { handleFriendsData } from "./handlers/friends";
 import { handleSessions } from "./handlers/sessions";
-import { handleProxy } from "./handlers/proxy";
 import { handleGhProxy } from "./handlers/gh-proxy";
 import { handleEvaluations } from "./handlers/evaluations";
 import { handleMe } from "./handlers/me";
@@ -333,10 +332,6 @@ const worker = {
 
     if (url.pathname === "/api/v1/private/friends/data") {
       return handleFriendsData(request, env, loginParam, existingData);
-    }
-
-    if (url.pathname === "/api/v1/private/proxy") {
-      return handleProxy(request, env, loginParam, existingData);
     }
 
     if (url.pathname === "/api/v1/private/evaluations") {

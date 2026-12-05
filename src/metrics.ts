@@ -95,7 +95,6 @@ const STATIC_SEGMENTS = new Set([
   "sessions",
   "friends",
   "data",
-  "proxy",
   "evaluations",
   "me",
   "cluster",
