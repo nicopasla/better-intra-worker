@@ -756,74 +756,59 @@ async function resolveUserTokenInner(
   let errBody = "";
   let challenge = false;
   try {
-    // The Cloudflare challenge is intermittent (per egress IP), so retry it a
-    // couple of times before giving up.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetchIntra(
-        env,
-        "https://api.intra.42.fr/oauth/token",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            grant_type: "refresh_token",
-            client_id: env.CLIENT_ID,
-            client_secret: env.CLIENT_SECRET,
-            refresh_token: tokenData.refresh_token,
-          }),
-        },
-        { op: "token_refresh", hash: loginParam },
-      );
+    const res = await fetchIntra(
+      env,
+      "https://api.intra.42.fr/oauth/token",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: env.CLIENT_ID,
+          client_secret: env.CLIENT_SECRET,
+          refresh_token: tokenData.refresh_token,
+        }),
+      },
+      { op: "token_refresh", hash: loginParam },
+    );
 
-      if (res.ok) {
-        const data = (await res.json()) as TokenResponse;
-        const newAccessToken = data.access_token;
-        if (!newAccessToken) {
-          console.warn(
-            `[getUserToken] ${loginParam}: refresh response missing access_token`,
-          );
-          return transient("refresh_no_access_token");
-        }
-        const returnedRefresh = data.refresh_token ?? "";
-        const rotation = !returnedRefresh
-          ? "absent(kept-old)"
-          : returnedRefresh === tokenData.refresh_token
-            ? "same"
-            : "rotated";
-        const newTokenData = {
-          access_token: newAccessToken,
-          refresh_token: returnedRefresh || tokenData.refresh_token,
-          expires_at: Date.now() + (data.expires_in ?? 7200) * 1000,
-        };
-        const encrypted = await encryptTokenData(env, newTokenData);
-        await saveTokenToD1(env, loginParam, encrypted);
-        await clearTokenBroken(env, userData, loginParam);
-        console.log(
-          `[getUserToken] ${loginParam}: refreshed ok (expires_in=${data.expires_in ?? "?"}s, refresh_token=${rotation}, new refresh=${newTokenData.refresh_token.slice(0, 6)}…)`,
-        );
-        return { token: newAccessToken };
-      }
-
-      status = res.status;
-      errBody = await res.text().catch(() => "");
-      challenge =
-        status === 403 &&
-        /just a moment|cf-chl|<html|cloudflare/i.test(errBody);
-      if (challenge) {
-        const ct = res.headers.get("content-type") || "?";
+    if (res.ok) {
+      const data = (await res.json()) as TokenResponse;
+      const newAccessToken = data.access_token;
+      if (!newAccessToken) {
         console.warn(
-          `[getUserToken] ${loginParam}: CF challenge on refresh attempt ${attempt + 1}/3 (content-type=${ct})`,
+          `[getUserToken] ${loginParam}: refresh response missing access_token`,
         );
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-          continue;
-        }
+        return transient("refresh_no_access_token");
       }
+      const returnedRefresh = data.refresh_token ?? "";
+      const rotation = !returnedRefresh
+        ? "absent(kept-old)"
+        : returnedRefresh === tokenData.refresh_token
+          ? "same"
+          : "rotated";
+      const newTokenData = {
+        access_token: newAccessToken,
+        refresh_token: returnedRefresh || tokenData.refresh_token,
+        expires_at: Date.now() + (data.expires_in ?? 7200) * 1000,
+      };
+      const encrypted = await encryptTokenData(env, newTokenData);
+      await saveTokenToD1(env, loginParam, encrypted);
+      await clearTokenBroken(env, userData, loginParam);
       console.log(
-        `[getUserToken] ${loginParam}: refresh non-ok (status=${status}, content-type=${res.headers.get("content-type") || "?"})`,
+        `[getUserToken] ${loginParam}: refreshed ok (expires_in=${data.expires_in ?? "?"}s, refresh_token=${rotation}, new refresh=${newTokenData.refresh_token.slice(0, 6)}…)`,
       );
-      break;
+      return { token: newAccessToken };
     }
+
+    status = res.status;
+    errBody = await res.text().catch(() => "");
+    challenge =
+      status === 403 &&
+      /just a moment|cf-chl|<html|cloudflare/i.test(errBody);
+    console.log(
+      `[getUserToken] ${loginParam}: refresh non-ok (status=${status}, content-type=${res.headers.get("content-type") || "?"})`,
+    );
   } catch {
     console.warn(`[getUserToken] ${loginParam}: refresh network error`);
     return transient("network");

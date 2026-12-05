@@ -17,17 +17,14 @@ const MAX_INTERVAL_MS = 2000;
 const MAX_RETRIES = 3;
 
 /**
- * 42 sits behind Cloudflare bot management, which returns a "Just a moment…"
- * JS challenge (403) to requests that look like bots (no browser-ish headers,
- * e.g. from a Worker). A realistic User-Agent + Accept avoids the challenge.
+ * Identify the integration honestly so 42 can contact or allowlist it. Do not
+ * impersonate a browser: a bot challenge is answered by 42, not worked around.
  */
-export const INTRA_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+export const INTRA_USER_AGENT = "Better Intra (+https://betterintra.com)";
 
 export const intraHeaders = (extra?: HeadersInit): Record<string, string> => ({
   "User-Agent": INTRA_USER_AGENT,
   Accept: "application/json",
-  "Accept-Language": "en-US,en;q=0.9",
   ...((extra as Record<string, string>) || {}),
 });
 
@@ -42,8 +39,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
  * Minimum gap between ANY outbound 42 request (across all tokens), so the cron
- * can't fan out a burst that triggers Cloudflare's bot challenge. The per-token
- * limiter alone allows different users to fire simultaneously.
+ * can't fan out a burst that trips the rate limits. The per-token limiter alone
+ * allows different users to fire simultaneously.
  */
 const EGRESS_MIN_INTERVAL_MS = 200;
 let egressNextAt = 0;
@@ -103,18 +100,6 @@ function observe(token: string, res: Response): void {
 }
 
 /**
- * Cloudflare's challenge response is `403` + `text/html`; the real 42 API
- * returns `application/json`. Detected without consuming the body so callers
- * can still read it.
- */
-export function isChallenge(res: Response): boolean {
-  return (
-    res.status === 403 &&
-    (res.headers.get("content-type") || "").includes("text/html")
-  );
-}
-
-/**
  * Fetch a 42 URL, spaced by the global egress gate, recording the call against
  * the requested call site (`meta.op`).
  */
@@ -148,8 +133,8 @@ async function egressFetch(url: string, init: RequestInit): Promise<Response> {
 
 /**
  * `fetch` against the 42 API with `Authorization: Bearer <token>`, gated by the
- * per-token limiter and retrying up to {@link MAX_RETRIES} times on 429 or a
- * Cloudflare challenge.
+ * per-token limiter and retrying up to {@link MAX_RETRIES} times on 429. A bot
+ * challenge (403) is never retried.
  */
 export async function intraFetch(
   env: Env,
@@ -182,11 +167,7 @@ export async function intraFetch(
   };
 
   let res = await run(0);
-  for (
-    let attempt = 0;
-    attempt < MAX_RETRIES && (res.status === 429 || isChallenge(res));
-    attempt++
-  ) {
+  for (let attempt = 0; attempt < MAX_RETRIES && res.status === 429; attempt++) {
     const retryAfter = Number(res.headers.get("Retry-After"));
     const wait =
       Number.isFinite(retryAfter) && retryAfter > 0
