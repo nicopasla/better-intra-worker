@@ -58,6 +58,39 @@ async function syncCustomAvatar(
   }
 }
 
+/**
+ * The cached profile payload embeds the visual/logtime settings, so a write must
+ * drop it or the owner (and visitors) keep the old look for two minutes.
+ */
+async function invalidateProfileCache(
+  env: Env,
+  loginParam: string,
+  data: UserData | null,
+): Promise<void> {
+  const login = await settingsLogin(env, loginParam, data);
+  if (!login) return;
+  await env.BETTER_INTRA_KV.delete(
+    `USER_PROFILE_CACHE_${login.toLowerCase()}`,
+  );
+}
+
+const PROFILE_SETTING_KEY = /^(?:PROFILE_|LOGTIME_)/;
+
+/** Whether the write changes something the public profile payload exposes. */
+export function affectsProfilePayload(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): boolean {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const key of keys) {
+    if (!PROFILE_SETTING_KEY.test(key)) continue;
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface SettingsHistoryEntry {
   revision: string | null;
   createdAt: number;
@@ -156,6 +189,7 @@ export async function handleSettingsRestore(
     }),
   );
   await syncCustomAvatar(env, loginParam, existingData, settings);
+  await invalidateProfileCache(env, loginParam, existingData);
   return jsonRes({ ok: true, revision, settings });
 }
 
@@ -332,6 +366,9 @@ export async function handlePrivateSettings(
       }),
     );
     await syncCustomAvatar(env, loginParam, existingData, settingsToSave);
+    if (affectsProfilePayload(existingData.settings || {}, settingsToSave)) {
+      await invalidateProfileCache(env, loginParam, existingData);
+    }
     return jsonRes({ ok: true, revision });
   }
 

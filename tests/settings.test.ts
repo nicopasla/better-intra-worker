@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  affectsProfilePayload,
   appendHistory,
   publicLook,
   settingsWriteDecision,
@@ -77,8 +78,39 @@ describe("settingsWriteDecision", () => {
   });
 });
 
-describe("appendHistory", () => {
-  const mk = (
+describe("affectsProfilePayload", () => {
+  it("ignores unrelated settings", () => {
+    expect(
+      affectsProfilePayload({ PUSH_ENABLED: true }, { PUSH_ENABLED: false }),
+    ).toBe(false);
+  });
+
+  it("detects profile and logtime changes", () => {
+    expect(
+      affectsProfilePayload(
+        { PROFILE_IMAGE_URL: "" },
+        { PROFILE_IMAGE_URL: "https://example.com/a.png" },
+      ),
+    ).toBe(true);
+    expect(
+      affectsProfilePayload(
+        { LOGTIME_CALENDAR_COLOR: "#00BABC" },
+        { LOGTIME_CALENDAR_COLOR: "#A855F7" },
+      ),
+    ).toBe(true);
+  });
+
+  it("treats added and removed keys as changes", () => {
+    expect(affectsProfilePayload({}, { PROFILE_BACKGROUND_URL: "x" })).toBe(
+      true,
+    );
+    expect(affectsProfilePayload({ PROFILE_BACKGROUND_URL: "x" }, {})).toBe(
+      true,
+    );
+  });
+});
+
+describe("appendHistory", () => {  const mk = (
     n: number,
     settings: Record<string, unknown>,
   ): {
