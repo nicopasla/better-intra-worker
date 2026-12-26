@@ -228,6 +228,15 @@ describe("refreshMeta", () => {
       ),
     ).toEqual({ stale: true, refreshing: false, refresh_failed: false });
   });
+
+  it("marks an in-progress partial snapshot", () => {
+    expect(refreshMeta(null, now, false, false, true)).toEqual({
+      stale: false,
+      refreshing: false,
+      refresh_failed: false,
+      partial: true,
+    });
+  });
 });
 
 describe("parseStudentPageOptions", () => {

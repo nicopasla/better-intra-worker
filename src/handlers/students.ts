@@ -177,6 +177,7 @@ export interface StudentCacheMeta {
   stale: boolean;
   refreshing: boolean;
   refresh_failed: boolean;
+  partial?: boolean;
 }
 
 const NO_REFRESH_META: StudentCacheMeta = {
@@ -247,6 +248,7 @@ export function refreshMeta(
   now: number,
   claimed: boolean,
   stale: boolean,
+  partial = false,
 ): StudentCacheMeta {
   const running =
     claimed ||
@@ -263,7 +265,9 @@ export function refreshMeta(
         state.ok === 0 &&
         state.finished_at > now - REFRESH_RETRY_SECONDS,
     );
-  return { stale, refreshing: running, refresh_failed: failed };
+  return partial
+    ? { stale, refreshing: running, refresh_failed: failed, partial: true }
+    : { stale, refreshing: running, refresh_failed: failed };
 }
 
 async function finishStudentRefresh(
@@ -283,7 +287,8 @@ async function finishStudentRefresh(
     .run();
 }
 
-/** Downloads the full roster and swaps the cache row, then records the result. */
+/** Downloads the roster page by page, optionally persisting each partial
+ *  snapshot, then swaps the cache row and records the result. */
 async function refreshStudentsCache(
   env: Env,
   existingData: UserData,
@@ -292,6 +297,7 @@ async function refreshStudentsCache(
   cursusId: number,
   cacheBegin: string,
   cacheEnd: string,
+  onChunk?: (partial: StudentEntry[]) => void | Promise<void>,
 ): Promise<void> {
   let ok = false;
   let error: string | null = null;
@@ -312,7 +318,17 @@ async function refreshStudentsCache(
         cursusId,
         undefined,
         undefined,
-        { token },
+        {
+          token,
+          onPage: async (partial) => {
+            if (!onChunk) return;
+            try {
+              await onChunk(partial);
+            } catch {
+              /* keep downloading even if a partial snapshot write fails */
+            }
+          },
+        },
       );
       if (!all) {
         error = "upstream_error";
@@ -336,7 +352,11 @@ async function fetchAllCursusUsers(
   cursusId: number,
   rangeBegin?: string,
   rangeEnd?: string,
-  opts?: { future?: boolean; token?: string },
+  opts?: {
+    future?: boolean;
+    token?: string;
+    onPage?: (partial: StudentEntry[]) => void | Promise<void>;
+  },
 ): Promise<StudentEntry[] | null> {
   const token = opts?.token ?? (await getAppToken(env));
   const all: StudentEntry[] = [];
@@ -406,6 +426,8 @@ async function fetchAllCursusUsers(
       });
     }
 
+    if (opts?.onPage) await opts.onPage(all);
+
     if (users.length < PAGE_SIZE) break;
     page++;
   }
@@ -419,9 +441,10 @@ async function writeCache(
   cacheBegin: string,
   cacheEnd: string,
   all: StudentEntry[],
+  cachedAt?: number,
 ): Promise<number> {
   await ensureCacheTable(env);
-  const now = Math.floor(Date.now() / 1000);
+  const now = cachedAt ?? Math.floor(Date.now() / 1000);
   await env.better_intra_d1
     .prepare(
       "INSERT OR REPLACE INTO students_cache (cursus_id, range_begin, range_end, data, cached_at) VALUES (?, ?, ?, ?, ?)",
@@ -435,6 +458,17 @@ async function writeCache(
     )
     .run();
   return now;
+}
+
+/** Persists an in-progress snapshot marked with cached_at = 0. */
+function writePartialCache(
+  env: Env,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+  all: StudentEntry[],
+): Promise<number> {
+  return writeCache(env, cursusId, cacheBegin, cacheEnd, all, 0);
 }
 
 export type StudentSortField = "name" | "date";
@@ -667,7 +701,7 @@ function withRefreshMeta(
   row: CacheRow,
   meta: StudentCacheMeta,
 ): Response {
-  const wrapped = `{"cached_at":${row.cached_at},"data":${row.data},"stale":${meta.stale},"refreshing":${meta.refreshing},"refresh_failed":${meta.refresh_failed}}`;
+  const wrapped = `{"cached_at":${row.cached_at},"data":${row.data},"stale":${meta.stale},"refreshing":${meta.refreshing},"refresh_failed":${meta.refresh_failed},"partial":${Boolean(meta.partial)}}`;
   return new Response(wrapped, {
     headers: {
       "Content-Type": "application/json",
@@ -675,6 +709,8 @@ function withRefreshMeta(
     },
   });
 }
+
+const FIRST_CHUNK_WAIT_MS = 15_000;
 
 export async function handleStudentsList(
   request: Request,
@@ -758,8 +794,14 @@ export async function handleStudentsList(
     recordCacheLookup(env, "students", "hit", now - cached.cached_at);
     return respond(cached, "hit");
   }
+  const partialCached = Boolean(cached && cached.cached_at === 0);
   if (cached) {
-    recordCacheLookup(env, "students", "stale", now - cached.cached_at);
+    recordCacheLookup(
+      env,
+      "students",
+      "stale",
+      partialCached ? 0 : now - cached.cached_at,
+    );
   }
 
   const country: string | null =
@@ -780,9 +822,19 @@ export async function handleStudentsList(
         STUDENTS_CACHE_VERSION,
         "",
       );
-  const meta = refreshMeta(refreshState, now, claimed, Boolean(cached));
+
+  let signalFirstChunk: (() => void) | null = null;
+  let firstChunk: Promise<void> | null = null;
+  if (claimed && !cached) {
+    firstChunk = new Promise<void>((resolve) => {
+      signalFirstChunk = resolve;
+    });
+  }
 
   if (claimed) {
+    // Only overwrite the cache with partial snapshots when there is no stale
+    // full copy to preserve. A partial row (cached_at = 0) is grown in place.
+    const persistPartial = !cached || partialCached;
     const job = refreshStudentsCache(
       env,
       existingData,
@@ -791,12 +843,85 @@ export async function handleStudentsList(
       STUDENTS_CURSUS_ID,
       STUDENTS_CACHE_VERSION,
       "",
-    ).catch(() => {});
+      persistPartial
+        ? async (partial) => {
+            try {
+              await writePartialCache(
+                env,
+                STUDENTS_CURSUS_ID,
+                STUDENTS_CACHE_VERSION,
+                "",
+                partial,
+              );
+            } finally {
+              signalFirstChunk?.();
+              signalFirstChunk = null;
+            }
+          }
+        : undefined,
+    )
+      .catch(() => {})
+      .finally(() => {
+        signalFirstChunk?.();
+        signalFirstChunk = null;
+      });
     if (ctx) ctx.waitUntil(job);
     else void job;
   }
 
-  if (cached) return respond(cached, "stale", meta);
+  if (cached) {
+    const meta = refreshMeta(
+      refreshState,
+      now,
+      claimed,
+      !partialCached,
+      partialCached,
+    );
+    return respond(cached, "stale", meta);
+  }
+
+  // Cold cache: wait only for the first upstream page (or a short timeout) so
+  // page 1 can render without waiting for the whole roster download.
+  if (firstChunk) {
+    await Promise.race([
+      firstChunk,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, FIRST_CHUNK_WAIT_MS);
+      }),
+    ]);
+  }
+  const latest = await readCacheRow(
+    env,
+    STUDENTS_CURSUS_ID,
+    STUDENTS_CACHE_VERSION,
+    "",
+  );
+  const latestNow = Math.floor(Date.now() / 1000);
+  if (latest) {
+    if (latest.cached_at > latestNow - STUDENTS_CACHE_TTL) {
+      return respond(latest, "hit");
+    }
+    const latestPartial = latest.cached_at === 0;
+    const latestState = await readRefreshRow(
+      env,
+      STUDENTS_CURSUS_ID,
+      STUDENTS_CACHE_VERSION,
+      "",
+    );
+    return respond(
+      latest,
+      "stale",
+      refreshMeta(latestState, latestNow, false, !latestPartial, latestPartial),
+    );
+  }
+
+  const finalState = await readRefreshRow(
+    env,
+    STUDENTS_CURSUS_ID,
+    STUDENTS_CACHE_VERSION,
+    "",
+  );
+  const meta = refreshMeta(finalState, latestNow, claimed, false, false);
 
   if (paged && pageOpts) {
     return markCache(
