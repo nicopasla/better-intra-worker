@@ -301,7 +301,14 @@ const worker = {
     }
 
     if (url.pathname === "/api/v1/students") {
-      return handleStudentsList(request, env, origin, loginParam, existingData);
+      return handleStudentsList(
+        request,
+        env,
+        origin,
+        loginParam,
+        existingData,
+        ctx,
+      );
     }
 
     if (url.pathname === "/api/v1/future-students") {

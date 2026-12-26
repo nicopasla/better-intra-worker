@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   paginateStudents,
   parseStudentPageOptions,
+  refreshMeta,
   type StudentEntry,
 } from "../src/handlers/students";
 
@@ -170,6 +171,62 @@ describe("paginateStudents", () => {
     ]);
     const second = paginateStudents(ALL, { ...baseOpts, offset: 1 });
     expect(second.options).toBeUndefined();
+  });
+});
+
+describe("refreshMeta", () => {
+  const now = 1_000;
+
+  it("marks a freshly claimed refresh as running and keeps the stale flag", () => {
+    expect(refreshMeta(null, now, true, true)).toEqual({
+      stale: true,
+      refreshing: true,
+      refresh_failed: false,
+    });
+  });
+
+  it("treats an active lease as running even when another caller did not claim it", () => {
+    expect(
+      refreshMeta(
+        { started_at: now - 30, finished_at: 0, ok: null, error: null },
+        now,
+        false,
+        true,
+      ),
+    ).toEqual({ stale: true, refreshing: true, refresh_failed: false });
+  });
+
+  it("stops waiting once a lease has expired", () => {
+    expect(
+      refreshMeta(
+        { started_at: now - 121, finished_at: 0, ok: null, error: null },
+        now,
+        false,
+        true,
+      ),
+    ).toEqual({ stale: true, refreshing: false, refresh_failed: false });
+  });
+
+  it("reports a recent failed refresh", () => {
+    expect(
+      refreshMeta(
+        { started_at: now - 60, finished_at: now - 10, ok: 0, error: "x" },
+        now,
+        false,
+        true,
+      ),
+    ).toEqual({ stale: true, refreshing: false, refresh_failed: true });
+  });
+
+  it("allows a retry after the failure cooldown", () => {
+    expect(
+      refreshMeta(
+        { started_at: now - 400, finished_at: now - 301, ok: 0, error: "x" },
+        now,
+        false,
+        true,
+      ),
+    ).toEqual({ stale: true, refreshing: false, refresh_failed: false });
   });
 });
 

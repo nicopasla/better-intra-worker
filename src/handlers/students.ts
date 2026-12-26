@@ -155,6 +155,182 @@ function cacheResponse(origin: string | null, row: CacheRow): Response {
   });
 }
 
+const REFRESH_LEASE_SECONDS = 120;
+const REFRESH_RETRY_SECONDS = 300;
+
+async function ensureRefreshTable(env: Env): Promise<void> {
+  await env.better_intra_d1
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS students_refresh (cursus_id INTEGER NOT NULL, range_begin TEXT NOT NULL, range_end TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0, ok INTEGER, error TEXT, PRIMARY KEY (cursus_id, range_begin, range_end))",
+    )
+    .run();
+}
+
+export interface RefreshRow {
+  started_at: number;
+  finished_at: number;
+  ok: number | null;
+  error: string | null;
+}
+
+export interface StudentCacheMeta {
+  stale: boolean;
+  refreshing: boolean;
+  refresh_failed: boolean;
+}
+
+const NO_REFRESH_META: StudentCacheMeta = {
+  stale: false,
+  refreshing: false,
+  refresh_failed: false,
+};
+
+async function readRefreshRow(
+  env: Env,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+): Promise<RefreshRow | null> {
+  await ensureRefreshTable(env);
+  const row = await env.better_intra_d1
+    .prepare(
+      "SELECT started_at, finished_at, ok, error FROM students_refresh WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
+    )
+    .bind(cursusId, cacheBegin, cacheEnd)
+    .first<RefreshRow>();
+  return row ?? null;
+}
+
+/**
+ * Atomically claims the refresh slot for a cache key. Succeeds when there is
+ * no active lease, the previous lease expired, or the last refresh succeeded /
+ * its retry cooldown elapsed (or the caller forced a retry).
+ */
+async function claimStudentRefresh(
+  env: Env,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+  now: number,
+  force: boolean,
+): Promise<boolean> {
+  await ensureRefreshTable(env);
+  const leaseCutoff = now - REFRESH_LEASE_SECONDS;
+  const retryCutoff = now - REFRESH_RETRY_SECONDS;
+  const result = await env.better_intra_d1
+    .prepare(
+      `INSERT INTO students_refresh (cursus_id, range_begin, range_end, started_at, finished_at, ok, error)
+       VALUES (?, ?, ?, ?, 0, NULL, NULL)
+       ON CONFLICT(cursus_id, range_begin, range_end) DO UPDATE SET
+         started_at = excluded.started_at,
+         finished_at = 0,
+         ok = NULL,
+         error = NULL
+       WHERE (students_refresh.finished_at = 0 AND students_refresh.started_at <= ?)
+          OR (students_refresh.finished_at > 0 AND (students_refresh.ok = 1 OR ? = 1 OR students_refresh.finished_at <= ?))`,
+    )
+    .bind(
+      cursusId,
+      cacheBegin,
+      cacheEnd,
+      now,
+      leaseCutoff,
+      force ? 1 : 0,
+      retryCutoff,
+    )
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+export function refreshMeta(
+  state: RefreshRow | null,
+  now: number,
+  claimed: boolean,
+  stale: boolean,
+): StudentCacheMeta {
+  const running =
+    claimed ||
+    Boolean(
+      state &&
+        state.finished_at === 0 &&
+        state.started_at > now - REFRESH_LEASE_SECONDS,
+    );
+  const failed =
+    !running &&
+    Boolean(
+      state &&
+        state.finished_at > 0 &&
+        state.ok === 0 &&
+        state.finished_at > now - REFRESH_RETRY_SECONDS,
+    );
+  return { stale, refreshing: running, refresh_failed: failed };
+}
+
+async function finishStudentRefresh(
+  env: Env,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+  ok: boolean,
+  error: string | null,
+): Promise<void> {
+  const finishedAt = Math.floor(Date.now() / 1000);
+  await env.better_intra_d1
+    .prepare(
+      "UPDATE students_refresh SET finished_at = ?, ok = ?, error = ? WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
+    )
+    .bind(finishedAt, ok ? 1 : 0, error, cursusId, cacheBegin, cacheEnd)
+    .run();
+}
+
+/** Downloads the full roster and swaps the cache row, then records the result. */
+async function refreshStudentsCache(
+  env: Env,
+  existingData: UserData,
+  loginParam: string,
+  country: string | null,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+): Promise<void> {
+  let ok = false;
+  let error: string | null = null;
+  try {
+    let token: string | null = null;
+    try {
+      token = await getUserToken(env, existingData, loginParam, country, {
+        appTokenFallback: true,
+      });
+    } catch {
+      token = null;
+    }
+    if (!token) {
+      error = "no_token";
+    } else {
+      const all = await fetchAllCursusUsers(
+        env,
+        cursusId,
+        undefined,
+        undefined,
+        { token },
+      );
+      if (!all) {
+        error = "upstream_error";
+      } else {
+        await writeCache(env, cursusId, cacheBegin, cacheEnd, all);
+        ok = true;
+      }
+    }
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  try {
+    await finishStudentRefresh(env, cursusId, cacheBegin, cacheEnd, ok, error);
+  } catch {
+    /* best effort: the lease expires and a later request retries */
+  }
+}
+
 async function fetchAllCursusUsers(
   env: Env,
   cursusId: number,
@@ -486,12 +662,27 @@ export function parseStudentPageOptions(url: URL): StudentPageOptions {
   };
 }
 
+function withRefreshMeta(
+  origin: string | null,
+  row: CacheRow,
+  meta: StudentCacheMeta,
+): Response {
+  const wrapped = `{"cached_at":${row.cached_at},"data":${row.data},"stale":${meta.stale},"refreshing":${meta.refreshing},"refresh_failed":${meta.refresh_failed}}`;
+  return new Response(wrapped, {
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": origin || "*",
+    },
+  });
+}
+
 export async function handleStudentsList(
   request: Request,
   env: Env,
   origin: string | null,
   loginParam: string,
   existingData: UserData | null,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   if (request.method !== "GET") return textRes("Method not allowed", 405);
 
@@ -516,14 +707,16 @@ export async function handleStudentsList(
   const url = new URL(request.url);
   const paged = url.searchParams.has("limit");
   const pageOpts = paged ? parseStudentPageOptions(url) : null;
+  const forceRefresh = url.searchParams.get("refresh") === "1";
 
   const respond = async (
     row: CacheRow,
     cacheState: CacheState = "hit",
+    meta: StudentCacheMeta = NO_REFRESH_META,
   ): Promise<Response> => {
     const avatars = await getCustomAvatarMap(env);
     if (!paged && avatars.size === 0) {
-      return markCache(cacheResponse(origin, row), cacheState);
+      return markCache(withRefreshMeta(origin, row, meta), cacheState);
     }
 
     let entries: StudentEntry[] = [];
@@ -540,7 +733,7 @@ export async function handleStudentsList(
     }
     if (!paged || !pageOpts) {
       return markCache(
-        jsonRes({ cached_at: row.cached_at, data: entries }),
+        jsonRes({ cached_at: row.cached_at, data: entries, ...meta }),
         cacheState,
       );
     }
@@ -548,6 +741,7 @@ export async function handleStudentsList(
       jsonRes({
         cached_at: row.cached_at,
         ...paginateStudents(entries, pageOpts),
+        ...meta,
       }),
       cacheState,
     );
@@ -570,48 +764,67 @@ export async function handleStudentsList(
 
   const country: string | null =
     (request.cf?.country as string | undefined) || null;
-  let token: string | null = null;
-  try {
-    token = await getUserToken(env, existingData, loginParam, country, {
-      appTokenFallback: true,
-    });
-  } catch {
-    token = null;
-  }
-
-  if (token) {
-    const all = await fetchAllCursusUsers(
-      env,
-      STUDENTS_CURSUS_ID,
-      undefined,
-      undefined,
-      { token },
-    );
-    if (all) {
-      const cachedAt = await writeCache(
+  const claimed = await claimStudentRefresh(
+    env,
+    STUDENTS_CURSUS_ID,
+    STUDENTS_CACHE_VERSION,
+    "",
+    now,
+    forceRefresh,
+  );
+  const refreshState = claimed
+    ? null
+    : await readRefreshRow(
         env,
         STUDENTS_CURSUS_ID,
         STUDENTS_CACHE_VERSION,
         "",
-        all,
       );
-      return respond({ data: JSON.stringify(all), cached_at: cachedAt }, "miss");
-    }
+  const meta = refreshMeta(refreshState, now, claimed, Boolean(cached));
+
+  if (claimed) {
+    const job = refreshStudentsCache(
+      env,
+      existingData,
+      loginParam,
+      country,
+      STUDENTS_CURSUS_ID,
+      STUDENTS_CACHE_VERSION,
+      "",
+    ).catch(() => {});
+    if (ctx) ctx.waitUntil(job);
+    else void job;
   }
 
-  if (cached) return respond(cached, "stale");
+  if (cached) return respond(cached, "stale", meta);
+
   if (paged && pageOpts) {
-    return jsonRes({
-      cached_at: 0,
-      total: 0,
-      active: 0,
-      filtered: 0,
-      offset: pageOpts.offset,
-      limit: pageOpts.limit,
-      data: [],
-    });
+    return markCache(
+      jsonRes({
+        cached_at: 0,
+        total: 0,
+        active: 0,
+        filtered: 0,
+        offset: pageOpts.offset,
+        limit: pageOpts.limit,
+        data: [],
+        stale: false,
+        refreshing: meta.refreshing,
+        refresh_failed: meta.refresh_failed,
+      }),
+      "miss",
+    );
   }
-  return jsonRes({ cached_at: 0, data: [] });
+  return markCache(
+    jsonRes({
+      cached_at: 0,
+      data: [],
+      stale: false,
+      refreshing: meta.refreshing,
+      refresh_failed: meta.refresh_failed,
+    }),
+    "miss",
+  );
 }
 
 export async function handleFutureStudentsList(
