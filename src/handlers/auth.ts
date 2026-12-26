@@ -288,10 +288,15 @@ export async function handleCallback(
         }),
         { expirationTtl: 120 },
       );
-      return Response.redirect(
-        `${redirectTarget.origin}/?code=${encodeURIComponent(code)}`,
-        302,
-      );
+      const target = new URL(`${redirectTarget.origin}/`);
+      target.searchParams.set("code", code);
+      // Echo the PWA's CSRF state back so it can verify this callback belongs
+      // to the login attempt that started in that tab.
+      const state = redirectTarget.searchParams.get("state");
+      if (state && state.length <= 256) {
+        target.searchParams.set("state", state);
+      }
+      return Response.redirect(target.toString(), 302);
     }
 
     if (cbIsExtension) {
