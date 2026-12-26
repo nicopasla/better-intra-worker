@@ -10,11 +10,7 @@ import {
   validateSession,
 } from "../utils";
 import { intraFetch } from "../rate";
-import {
-  markCache,
-  recordCacheLookup,
-  type CacheState,
-} from "../metrics";
+import { markCache, recordCacheLookup, type CacheState } from "../metrics";
 import { getCustomAvatarMap } from "./custom-avatars";
 import { BELGIUM_CAMPUS_ID, requireBelgiumCampus } from "./campus-access";
 
@@ -126,20 +122,22 @@ async function readCacheRow(
     .first<{ data: ArrayBuffer | string; cached_at: number }>();
 
   if (!cached) {
-    recordCacheLookup(env, op, "empty", -1);
+    if (op) recordCacheLookup(env, op, "empty", -1);
     return null;
   }
   const decoded = await decodeBytes(env, cached.data);
   if (!decoded.ok) {
-    console.warn(
-      `[${op}] cache row ${cacheBegin || "-"}/${cacheEnd || "-"} is ${decoded.reason} (age=${Math.floor(Date.now() / 1000) - cached.cached_at}s)`,
-    );
-    recordCacheLookup(
-      env,
-      op,
-      decoded.reason,
-      Math.floor(Date.now() / 1000) - cached.cached_at,
-    );
+    if (op) {
+      console.warn(
+        `[${op}] cache row ${cacheBegin || "-"}/${cacheEnd || "-"} is ${decoded.reason} (age=${Math.floor(Date.now() / 1000) - cached.cached_at}s)`,
+      );
+      recordCacheLookup(
+        env,
+        op,
+        decoded.reason,
+        Math.floor(Date.now() / 1000) - cached.cached_at,
+      );
+    }
     return null;
   }
   return { data: decoded.text, cached_at: cached.cached_at };
@@ -155,15 +153,27 @@ function cacheResponse(origin: string | null, row: CacheRow): Response {
   });
 }
 
-const REFRESH_LEASE_SECONDS = 120;
+const REFRESH_LEASE_SECONDS = 60;
 const REFRESH_RETRY_SECONDS = 300;
+const STUDENTS_PARTIAL_CACHE_VERSION = `${STUDENTS_CACHE_VERSION}:partial`;
+let refreshCursorColumnReady = false;
 
 async function ensureRefreshTable(env: Env): Promise<void> {
   await env.better_intra_d1
     .prepare(
-      "CREATE TABLE IF NOT EXISTS students_refresh (cursus_id INTEGER NOT NULL, range_begin TEXT NOT NULL, range_end TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0, ok INTEGER, error TEXT, PRIMARY KEY (cursus_id, range_begin, range_end))",
+      "CREATE TABLE IF NOT EXISTS students_refresh (cursus_id INTEGER NOT NULL, range_begin TEXT NOT NULL, range_end TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0, ok INTEGER, error TEXT, cursor TEXT, PRIMARY KEY (cursus_id, range_begin, range_end))",
     )
     .run();
+  if (!refreshCursorColumnReady) {
+    refreshCursorColumnReady = true;
+    try {
+      await env.better_intra_d1
+        .prepare("ALTER TABLE students_refresh ADD COLUMN cursor TEXT")
+        .run();
+    } catch {
+      /* column already exists */
+    }
+  }
 }
 
 export interface RefreshRow {
@@ -171,6 +181,7 @@ export interface RefreshRow {
   finished_at: number;
   ok: number | null;
   error: string | null;
+  cursor?: string | null;
 }
 
 export interface StudentCacheMeta {
@@ -195,7 +206,7 @@ async function readRefreshRow(
   await ensureRefreshTable(env);
   const row = await env.better_intra_d1
     .prepare(
-      "SELECT started_at, finished_at, ok, error FROM students_refresh WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
+      "SELECT started_at, finished_at, ok, error, cursor FROM students_refresh WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
     )
     .bind(cursusId, cacheBegin, cacheEnd)
     .first<RefreshRow>();
@@ -250,20 +261,16 @@ export function refreshMeta(
   stale: boolean,
   partial = false,
 ): StudentCacheMeta {
-  const running =
-    claimed ||
-    Boolean(
-      state &&
-        state.finished_at === 0 &&
-        state.started_at > now - REFRESH_LEASE_SECONDS,
-    );
+  // finished_at = 0 means the refresh is incomplete (possibly between bounded
+  // fetch slices), so clients keep polling until it finishes or fails.
+  const running = claimed || Boolean(state && state.finished_at === 0);
   const failed =
     !running &&
     Boolean(
       state &&
-        state.finished_at > 0 &&
-        state.ok === 0 &&
-        state.finished_at > now - REFRESH_RETRY_SECONDS,
+      state.finished_at > 0 &&
+      state.ok === 0 &&
+      state.finished_at > now - REFRESH_RETRY_SECONDS,
     );
   return partial
     ? { stale, refreshing: running, refresh_failed: failed, partial: true }
@@ -281,15 +288,184 @@ async function finishStudentRefresh(
   const finishedAt = Math.floor(Date.now() / 1000);
   await env.better_intra_d1
     .prepare(
-      "UPDATE students_refresh SET finished_at = ?, ok = ?, error = ? WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
+      "UPDATE students_refresh SET finished_at = ?, ok = ?, error = ?, cursor = CASE WHEN ? = 1 THEN NULL ELSE cursor END WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
     )
-    .bind(finishedAt, ok ? 1 : 0, error, cursusId, cacheBegin, cacheEnd)
+    .bind(
+      finishedAt,
+      ok ? 1 : 0,
+      error,
+      ok ? 1 : 0,
+      cursusId,
+      cacheBegin,
+      cacheEnd,
+    )
     .run();
 }
 
-/** Downloads the roster page by page, optionally persisting each partial
- *  snapshot, then swaps the cache row and records the result. */
-async function refreshStudentsCache(
+/** Marks the slice as finished without completing the refresh, so the next
+ *  polling request can claim it and continue from the saved cursor. */
+async function saveRefreshProgress(
+  env: Env,
+  cursusId: number,
+  cacheBegin: string,
+  cacheEnd: string,
+  cursor: string,
+): Promise<void> {
+  await env.better_intra_d1
+    .prepare(
+      "UPDATE students_refresh SET started_at = 0, finished_at = 0, ok = NULL, error = NULL, cursor = ? WHERE cursus_id = ? AND range_begin = ? AND range_end = ?",
+    )
+    .bind(cursor, cursusId, cacheBegin, cacheEnd)
+    .run();
+}
+
+interface RawCursusUser {
+  begin_at?: string | null;
+  blackholed_at?: string | null;
+  level?: number;
+  user: {
+    login: string;
+    displayname?: string;
+    first_name?: string;
+    last_name?: string;
+    image?: { versions?: { small?: string } };
+    kind?: string;
+    "active?"?: boolean;
+    "alumni?"?: boolean;
+    pool_month?: string | null;
+    pool_year?: string | null;
+    alumnized_at?: string | null;
+    correction_point?: number;
+    wallet?: number;
+  };
+}
+
+interface RosterWindow {
+  start: string;
+  end: string;
+  page: number;
+}
+
+const MAX_REFRESH_PAGES_PER_SLICE = 3;
+const ROSTER_START_YEAR = 2017;
+
+function rosterWindows(): RosterWindow[] {
+  const nowYear = new Date().getUTCFullYear();
+  const windows: RosterWindow[] = [];
+  // Newest years first so the first page has current students immediately;
+  // older cohorts stream in as subsequent slices complete.
+  for (let year = nowYear; year >= ROSTER_START_YEAR; year--) {
+    windows.push({
+      start: `${year}-01-01`,
+      end: `${year + 1}-01-01`,
+      page: 1,
+    });
+  }
+  return windows;
+}
+
+function parseRosterCursor(
+  raw: string | null | undefined,
+): RosterWindow[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const windows: RosterWindow[] = [];
+    for (const item of parsed) {
+      const w = item as Partial<RosterWindow> | null;
+      if (
+        !w ||
+        typeof w.start !== "string" ||
+        typeof w.end !== "string" ||
+        typeof w.page !== "number" ||
+        !Number.isInteger(w.page) ||
+        w.page < 1 ||
+        w.start >= w.end
+      ) {
+        return null;
+      }
+      windows.push({ start: w.start, end: w.end, page: w.page });
+    }
+    return windows;
+  } catch {
+    return null;
+  }
+}
+
+function splitRosterWindow(
+  window: RosterWindow,
+): [RosterWindow, RosterWindow] | null {
+  const start = Date.parse(`${window.start}T00:00:00Z`);
+  const end = Date.parse(`${window.end}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (end - start <= 86_400_000) return null;
+  const mid = new Date(start + Math.floor((end - start) / 2))
+    .toISOString()
+    .slice(0, 10);
+  if (mid <= window.start || mid >= window.end) return null;
+  return [
+    { start: window.start, end: mid, page: 1 },
+    { start: mid, end: window.end, page: 1 },
+  ];
+}
+
+function toStudentEntry(u: RawCursusUser): StudentEntry {
+  return {
+    login: u.user.login,
+    displayname:
+      u.user.displayname ||
+      [u.user.first_name, u.user.last_name].filter(Boolean).join(" ") ||
+      u.user.login,
+    image_url:
+      u.user.image?.versions?.small ||
+      `https://cdn.intra.42.fr/users/${u.user.login}.jpg`,
+    begin_at: u.begin_at ?? null,
+    blackholed_at: u.blackholed_at ?? null,
+    active: u.user["active?"] ?? true,
+    alumni: u.user["alumni?"] ?? false,
+    pool_month: u.user.pool_month ?? null,
+    pool_year: u.user.pool_year ?? null,
+    level: u.level ?? 0,
+    correction_point: u.user.correction_point ?? 0,
+    wallet: u.user.wallet ?? 0,
+    ...(u.user.alumnized_at ? { alumnized_at: u.user.alumnized_at } : {}),
+  };
+}
+
+async function fetchRosterPage(
+  env: Env,
+  token: string,
+  cursusId: number,
+  window: RosterWindow,
+): Promise<
+  { ok: true; users: RawCursusUser[] } | { ok: false; status: number }
+> {
+  const params = cursusUsersParams(cursusId, {
+    rangeBegin: window.start,
+    rangeEnd: window.end,
+  });
+  params.set("page[number]", String(window.page));
+  const apiRes = await intraFetch(
+    env,
+    token,
+    `${API_BASE}/v2/cursus_users?${params}`,
+    {},
+    { op: "students" },
+  );
+  if (!apiRes.ok) return { ok: false, status: apiRes.status };
+  const users = (await apiRes.json()) as RawCursusUser[];
+  if (!Array.isArray(users)) return { ok: false, status: 502 };
+  return { ok: true, users };
+}
+
+/**
+ * Runs one bounded refresh slice. The date-range cursor and partial roster are
+ * persisted after every upstream page, so a slice finishes well within the
+ * worker lifetime and the next polling request resumes where it stopped.
+ * If a range hits the 42 pagination cap, it is split in half and retried.
+ */
+async function runStudentRefreshSlice(
   env: Env,
   existingData: UserData,
   loginParam: string,
@@ -297,10 +473,8 @@ async function refreshStudentsCache(
   cursusId: number,
   cacheBegin: string,
   cacheEnd: string,
-  onChunk?: (partial: StudentEntry[]) => void | Promise<void>,
-): Promise<void> {
-  let ok = false;
-  let error: string | null = null;
+  maxPages: number,
+): Promise<"done" | "progress" | "failed"> {
   try {
     let token: string | null = null;
     try {
@@ -311,39 +485,152 @@ async function refreshStudentsCache(
       token = null;
     }
     if (!token) {
-      error = "no_token";
-    } else {
-      const all = await fetchAllCursusUsers(
+      await finishStudentRefresh(
         env,
         cursusId,
-        undefined,
-        undefined,
-        {
-          token,
-          onPage: async (partial) => {
-            if (!onChunk) return;
-            try {
-              await onChunk(partial);
-            } catch {
-              /* keep downloading even if a partial snapshot write fails */
-            }
-          },
-        },
+        cacheBegin,
+        cacheEnd,
+        false,
+        "no_token",
       );
-      if (!all) {
-        error = "upstream_error";
-      } else {
-        await writeCache(env, cursusId, cacheBegin, cacheEnd, all);
-        ok = true;
-      }
+      return "failed";
     }
+
+    const state = await readRefreshRow(env, cursusId, cacheBegin, cacheEnd);
+    let stack = parseRosterCursor(state?.cursor ?? null);
+    const roster = new Map<string, StudentEntry>();
+    if (stack) {
+      const partialRow = await readCacheRow(
+        env,
+        cursusId,
+        STUDENTS_PARTIAL_CACHE_VERSION,
+        cacheEnd,
+        "",
+      );
+      if (partialRow) {
+        try {
+          const entries = JSON.parse(partialRow.data) as StudentEntry[];
+          for (const entry of entries) {
+            if (entry?.login) roster.set(entry.login, entry);
+          }
+        } catch {
+          /* start the slice with whatever the next pages provide */
+        }
+      }
+    } else {
+      stack = rosterWindows();
+      await writePartialCache(
+        env,
+        cursusId,
+        STUDENTS_PARTIAL_CACHE_VERSION,
+        cacheEnd,
+        [],
+      );
+      await saveRefreshProgress(
+        env,
+        cursusId,
+        cacheBegin,
+        cacheEnd,
+        JSON.stringify(stack),
+      );
+    }
+
+    let pages = 0;
+    while (stack.length > 0 && pages < maxPages) {
+      const window = stack[0];
+      const res = await fetchRosterPage(env, token, cursusId, window);
+      pages++;
+      if (!res.ok) {
+        if (window.page > 1) {
+          const split = splitRosterWindow(window);
+          if (split) {
+            stack.splice(0, 1, ...split);
+            await saveRefreshProgress(
+              env,
+              cursusId,
+              cacheBegin,
+              cacheEnd,
+              JSON.stringify(stack),
+            );
+            continue;
+          }
+        }
+        await finishStudentRefresh(
+          env,
+          cursusId,
+          cacheBegin,
+          cacheEnd,
+          false,
+          `upstream_${res.status}`,
+        );
+        return "failed";
+      }
+
+      for (const u of res.users) {
+        if (u.user.kind === "admin" || !u.user.login) continue;
+        roster.set(u.user.login, toStudentEntry(u));
+      }
+      if (res.users.length < PAGE_SIZE) stack.shift();
+      else stack[0] = { ...window, page: window.page + 1 };
+
+      const entries = [...roster.values()];
+      await writePartialCache(
+        env,
+        cursusId,
+        STUDENTS_PARTIAL_CACHE_VERSION,
+        cacheEnd,
+        entries,
+      );
+
+      if (stack.length === 0) {
+        await writeCache(env, cursusId, cacheBegin, cacheEnd, entries);
+        await finishStudentRefresh(
+          env,
+          cursusId,
+          cacheBegin,
+          cacheEnd,
+          true,
+          null,
+        );
+        return "done";
+      }
+      await saveRefreshProgress(
+        env,
+        cursusId,
+        cacheBegin,
+        cacheEnd,
+        JSON.stringify(stack),
+      );
+    }
+
+    if (stack.length === 0) {
+      const entries = [...roster.values()];
+      await writeCache(env, cursusId, cacheBegin, cacheEnd, entries);
+      await finishStudentRefresh(
+        env,
+        cursusId,
+        cacheBegin,
+        cacheEnd,
+        true,
+        null,
+      );
+      return "done";
+    }
+    return "progress";
   } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
-  }
-  try {
-    await finishStudentRefresh(env, cursusId, cacheBegin, cacheEnd, ok, error);
-  } catch {
-    /* best effort: the lease expires and a later request retries */
+    try {
+      await finishStudentRefresh(
+        env,
+        cursusId,
+        cacheBegin,
+        cacheEnd,
+        false,
+        e instanceof Error ? e.message : String(e),
+      );
+    } catch {
+      /* best effort: the lease expires and a later request resumes */
+    }
+    return "failed";
   }
 }
 
@@ -710,8 +997,6 @@ function withRefreshMeta(
   });
 }
 
-const FIRST_CHUNK_WAIT_MS = 15_000;
-
 export async function handleStudentsList(
   request: Request,
   env: Env,
@@ -763,8 +1048,7 @@ export async function handleStudentsList(
     }
     if (avatars.size > 0) {
       for (const entry of entries) {
-        entry.custom_avatar =
-          avatars.get(entry.login.toLowerCase()) ?? null;
+        entry.custom_avatar = avatars.get(entry.login.toLowerCase()) ?? null;
       }
     }
     if (!paged || !pageOpts) {
@@ -783,26 +1067,40 @@ export async function handleStudentsList(
     );
   };
 
-  const cached = await readCacheRow(
+  const fullRow = await readCacheRow(
     env,
     STUDENTS_CURSUS_ID,
     STUDENTS_CACHE_VERSION,
     "",
   );
   const now = Math.floor(Date.now() / 1000);
-  if (cached && cached.cached_at > now - STUDENTS_CACHE_TTL) {
-    recordCacheLookup(env, "students", "hit", now - cached.cached_at);
-    return respond(cached, "hit");
+  if (fullRow && fullRow.cached_at > now - STUDENTS_CACHE_TTL) {
+    recordCacheLookup(env, "students", "hit", now - fullRow.cached_at);
+    return respond(fullRow, "hit");
   }
-  const partialCached = Boolean(cached && cached.cached_at === 0);
-  if (cached) {
-    recordCacheLookup(
+  // Only a real-completed row is a stale snapshot. Legacy partial rows
+  // (cached_at = 0) are ignored in favour of the dedicated partial cache.
+  const staleFull = fullRow && fullRow.cached_at > 0 ? fullRow : null;
+  if (staleFull) {
+    recordCacheLookup(env, "students", "stale", now - staleFull.cached_at);
+  }
+
+  const readPartialEntries = async (): Promise<StudentEntry[]> => {
+    const row = await readCacheRow(
       env,
-      "students",
-      "stale",
-      partialCached ? 0 : now - cached.cached_at,
+      STUDENTS_CURSUS_ID,
+      STUDENTS_PARTIAL_CACHE_VERSION,
+      "",
+      "",
     );
-  }
+    if (!row) return [];
+    try {
+      const parsed = JSON.parse(row.data) as unknown;
+      return Array.isArray(parsed) ? (parsed as StudentEntry[]) : [];
+    } catch {
+      return [];
+    }
+  };
 
   const country: string | null =
     (request.cf?.country as string | undefined) || null;
@@ -814,28 +1112,11 @@ export async function handleStudentsList(
     now,
     forceRefresh,
   );
-  const refreshState = claimed
-    ? null
-    : await readRefreshRow(
-        env,
-        STUDENTS_CURSUS_ID,
-        STUDENTS_CACHE_VERSION,
-        "",
-      );
 
-  let signalFirstChunk: (() => void) | null = null;
-  let firstChunk: Promise<void> | null = null;
-  if (claimed && !cached) {
-    firstChunk = new Promise<void>((resolve) => {
-      signalFirstChunk = resolve;
-    });
-  }
-
-  if (claimed) {
-    // Only overwrite the cache with partial snapshots when there is no stale
-    // full copy to preserve. A partial row (cached_at = 0) is grown in place.
-    const persistPartial = !cached || partialCached;
-    const job = refreshStudentsCache(
+  if (claimed && staleFull) {
+    // Never delay stale data: run a bounded refresh slice in the background.
+    // The next polling request advances the cursor again.
+    const job = runStudentRefreshSlice(
       env,
       existingData,
       loginParam,
@@ -843,86 +1124,73 @@ export async function handleStudentsList(
       STUDENTS_CURSUS_ID,
       STUDENTS_CACHE_VERSION,
       "",
-      persistPartial
-        ? async (partial) => {
-            try {
-              await writePartialCache(
-                env,
-                STUDENTS_CURSUS_ID,
-                STUDENTS_CACHE_VERSION,
-                "",
-                partial,
-              );
-            } finally {
-              signalFirstChunk?.();
-              signalFirstChunk = null;
-            }
-          }
-        : undefined,
-    )
-      .catch(() => {})
-      .finally(() => {
-        signalFirstChunk?.();
-        signalFirstChunk = null;
-      });
+      MAX_REFRESH_PAGES_PER_SLICE,
+    ).catch(() => {});
     if (ctx) ctx.waitUntil(job);
-    else void job;
-  }
-
-  if (cached) {
-    const meta = refreshMeta(
-      refreshState,
-      now,
-      claimed,
-      !partialCached,
-      partialCached,
+    else await job;
+    return respond(
+      staleFull,
+      "stale",
+      refreshMeta(null, now, true, true, false),
     );
-    return respond(cached, "stale", meta);
   }
 
-  // Cold cache: wait only for the first upstream page (or a short timeout) so
-  // page 1 can render without waiting for the whole roster download.
-  if (firstChunk) {
-    await Promise.race([
-      firstChunk,
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, FIRST_CHUNK_WAIT_MS);
-      }),
-    ]);
+  if (claimed && !staleFull) {
+    let partialEntries = await readPartialEntries();
+    await runStudentRefreshSlice(
+      env,
+      existingData,
+      loginParam,
+      country,
+      STUDENTS_CURSUS_ID,
+      STUDENTS_CACHE_VERSION,
+      "",
+      partialEntries.length === 0 ? 1 : MAX_REFRESH_PAGES_PER_SLICE,
+    ).catch(() => {});
   }
-  const latest = await readCacheRow(
-    env,
-    STUDENTS_CURSUS_ID,
-    STUDENTS_CACHE_VERSION,
-    "",
-  );
-  const latestNow = Math.floor(Date.now() / 1000);
-  if (latest) {
-    if (latest.cached_at > latestNow - STUDENTS_CACHE_TTL) {
-      return respond(latest, "hit");
-    }
-    const latestPartial = latest.cached_at === 0;
-    const latestState = await readRefreshRow(
+
+  if (staleFull) {
+    const state = await readRefreshRow(
       env,
       STUDENTS_CURSUS_ID,
       STUDENTS_CACHE_VERSION,
       "",
     );
     return respond(
-      latest,
+      staleFull,
       "stale",
-      refreshMeta(latestState, latestNow, false, !latestPartial, latestPartial),
+      refreshMeta(state, Math.floor(Date.now() / 1000), false, true, false),
     );
   }
 
-  const finalState = await readRefreshRow(
+  const latestNow = Math.floor(Date.now() / 1000);
+  const latestFull = await readCacheRow(
     env,
     STUDENTS_CURSUS_ID,
     STUDENTS_CACHE_VERSION,
     "",
   );
-  const meta = refreshMeta(finalState, latestNow, claimed, false, false);
+  if (latestFull && latestFull.cached_at > latestNow - STUDENTS_CACHE_TTL) {
+    recordCacheLookup(env, "students", "hit", latestNow - latestFull.cached_at);
+    return respond(latestFull, "hit");
+  }
 
+  const partialEntries = await readPartialEntries();
+  const state = await readRefreshRow(
+    env,
+    STUDENTS_CURSUS_ID,
+    STUDENTS_CACHE_VERSION,
+    "",
+  );
+  if (partialEntries.length > 0) {
+    return respond(
+      { data: JSON.stringify(partialEntries), cached_at: 0 },
+      "stale",
+      refreshMeta(state, latestNow, false, false, true),
+    );
+  }
+
+  const meta = refreshMeta(state, latestNow, false, false, false);
   if (paged && pageOpts) {
     return markCache(
       jsonRes({

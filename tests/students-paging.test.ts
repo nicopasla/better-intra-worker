@@ -196,10 +196,21 @@ describe("refreshMeta", () => {
     ).toEqual({ stale: true, refreshing: true, refresh_failed: false });
   });
 
-  it("stops waiting once a lease has expired", () => {
+  it("keeps waiting between slices even without an active lease", () => {
     expect(
       refreshMeta(
-        { started_at: now - 121, finished_at: 0, ok: null, error: null },
+        { started_at: 0, finished_at: 0, ok: null, error: null },
+        now,
+        false,
+        true,
+      ),
+    ).toEqual({ stale: true, refreshing: true, refresh_failed: false });
+  });
+
+  it("stops refreshing once a refresh has completed", () => {
+    expect(
+      refreshMeta(
+        { started_at: now - 60, finished_at: now - 5, ok: 1, error: null },
         now,
         false,
         true,
