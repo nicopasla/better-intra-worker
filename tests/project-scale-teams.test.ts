@@ -25,6 +25,7 @@ const scaleTeam = (overrides: Record<string, unknown> = {}) => ({
     id: 9,
     name: "team-alice",
     project_id: 42,
+    final_mark: 100,
     users: [person("alice", { projects_user_id: 101 })],
   },
   ...overrides,
@@ -62,6 +63,7 @@ describe("normalizeScaleTeam", () => {
       id: 9,
       name: "team-alice",
       projectId: 42,
+      finalMark: 100,
     });
   });
 
@@ -207,7 +209,25 @@ describe("groupScaleTeamsByAttempt", () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0].attempt).toBe(1);
     expect(attempts[0].projectsUserId).toBe(101);
+    expect(attempts[0].finalMark).toBe(100);
     expect(attempts[0].scaleTeams.map((t) => t.id)).toEqual([11, 10]);
+  });
+
+  it("uses the team total mark for the attempt grade instead of one evaluation mark", () => {
+    const raw = [
+      scaleTeam({
+        final_mark: 42,
+        team: {
+          id: 12,
+          name: "t",
+          project_id: 42,
+          final_mark: 100,
+          users: [person("alice", { projects_user_id: 101 })],
+        },
+      }),
+    ];
+    const attempts = groupScaleTeamsByAttempt(raw, 42, "alice");
+    expect(attempts[0].finalMark).toBe(100);
   });
 
   it("falls back to one attempt per scale team when projects_user_id is missing", () => {

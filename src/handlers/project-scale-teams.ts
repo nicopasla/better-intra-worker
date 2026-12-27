@@ -52,6 +52,7 @@ export interface NormalizedScaleTeam {
     id: number | null;
     name: string | null;
     projectId: number | null;
+    finalMark: number | null;
     users: NormalizedPerson[];
   } | null;
 }
@@ -60,6 +61,8 @@ export interface ProjectAttempt {
   projectsUserId: number | null;
   /** 1-based chronological attempt number (oldest first, newest highest). */
   attempt: number;
+  /** Project total mark for this attempt (team final mark, falling back to a scale team mark). */
+  finalMark: number | null;
   scaleTeams: NormalizedScaleTeam[];
 }
 
@@ -144,6 +147,7 @@ export function normalizeScaleTeam(raw: unknown): NormalizedScaleTeam | null {
   const teamName = asString(teamRaw?.name);
   const teamId = asNumber(teamRaw?.id);
   const projectId = asNumber(teamRaw?.project_id);
+  const teamFinalMark = asNumber(teamRaw?.final_mark);
 
   const correctorHidden = typeof item.corrector === "string";
   const correctedsHidden = typeof item.correcteds === "string";
@@ -191,6 +195,7 @@ export function normalizeScaleTeam(raw: unknown): NormalizedScaleTeam | null {
           id: teamId,
           name: teamName,
           projectId,
+          finalMark: teamFinalMark,
           users: normalizePeople(teamUsers),
         }
       : null,
@@ -274,15 +279,23 @@ export function groupScaleTeamsByAttempt(
 
   const ordered = [...groups.values()].sort((a, b) => a.earliest - b.earliest);
   return ordered
-    .map((group, index) => ({
-      projectsUserId: group.projectsUserId,
-      attempt: index + 1,
-      scaleTeams: group.teams.sort((a, b) => {
+    .map((group, index) => {
+      const scaleTeams = group.teams.sort((a, b) => {
         const at = a.beginAt ? Date.parse(a.beginAt) : 0;
         const bt = b.beginAt ? Date.parse(b.beginAt) : 0;
         return bt - at;
-      }),
-    }))
+      });
+      const finalMark =
+        scaleTeams.find((t) => t.team?.finalMark != null)?.team?.finalMark ??
+        scaleTeams.find((t) => t.finalMark != null)?.finalMark ??
+        null;
+      return {
+        projectsUserId: group.projectsUserId,
+        attempt: index + 1,
+        finalMark,
+        scaleTeams,
+      };
+    })
     .reverse();
 }
 
@@ -394,6 +407,7 @@ async function decorateTeam(env: Env, origin: string, team: NormalizedScaleTeam)
           id: team.team.id,
           name: team.team.name,
           projectId: team.team.projectId,
+          finalMark: team.team.finalMark,
           users: await Promise.all(
             team.team.users.map((p) => decoratePerson(env, origin, p)),
           ),
@@ -413,6 +427,7 @@ async function decoratePayload(
       payload.attempts.map(async (attempt) => ({
         projectsUserId: attempt.projectsUserId,
         attempt: attempt.attempt,
+        finalMark: attempt.finalMark,
         scaleTeams: await Promise.all(
           attempt.scaleTeams.map((team) => decorateTeam(env, origin, team)),
         ),
@@ -446,7 +461,7 @@ export async function handleProjectScaleTeams(
     return textRes("Missing or invalid slug parameter", 400);
   }
 
-  const cacheKey = `PROJECT_SCALE_TEAMS_V4_${targetRaw}_${slugRaw}`;
+  const cacheKey = `PROJECT_SCALE_TEAMS_V5_${targetRaw}_${slugRaw}`;
   const cached =
     await env.BETTER_INTRA_KV.get<ProjectScaleTeamsPayload>(cacheKey, {
       type: "json",
