@@ -128,6 +128,38 @@ describe("groupScaleTeamsByAttempt", () => {
     expect(attempts.map((a) => a.scaleTeams[0].id)).toEqual([2, 1]);
   });
 
+  it("ignores evaluations where the user is the corrector on the same project", () => {
+    const raw = [
+      scaleTeam({
+        id: 1,
+        corrector: person("alice"),
+        correcteds: [person("bob")],
+        team: {
+          id: 1,
+          name: "bob-team",
+          project_id: 42,
+          users: [person("bob", { projects_user_id: 700 })],
+        },
+      }),
+      scaleTeam({
+        id: 2,
+        corrector: person("evaluator"),
+        correcteds: [person("alice")],
+        team: {
+          id: 2,
+          name: "alice-team",
+          project_id: 42,
+          users: [person("alice", { projects_user_id: 101 })],
+        },
+      }),
+    ];
+
+    const attempts = groupScaleTeamsByAttempt(raw, 42, "alice");
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0].projectsUserId).toBe(101);
+    expect(attempts[0].scaleTeams.map((team) => team.id)).toEqual([2]);
+  });
+
   it("groups multiple scale teams from the same retry", () => {
     const raw = [
       scaleTeam({

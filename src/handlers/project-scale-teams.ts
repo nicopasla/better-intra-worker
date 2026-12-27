@@ -223,6 +223,21 @@ export function groupScaleTeamsByAttempt(
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, any>;
     if (asNumber(item.team?.project_id) !== projectId) continue;
+    const teamUsers = Array.isArray(item.team?.users) ? item.team.users : [];
+    const isInTeam = teamUsers.some(
+      (u: { login?: unknown }) =>
+        typeof u?.login === "string" && u.login.toLowerCase() === login,
+    );
+    const isInCorrecteds =
+      Array.isArray(item.correcteds) &&
+      item.correcteds.some(
+        (u: { login?: unknown }) =>
+          typeof u?.login === "string" && u.login.toLowerCase() === login,
+      );
+    // A user can also evaluate other teams on the same project: those scale
+    // teams list them as corrector, not as a member/corrected of the team.
+    if (!isInTeam && !isInCorrecteds) continue;
+
     const team = normalizeScaleTeam(item);
     if (!team) continue;
 
@@ -316,7 +331,7 @@ async function fetchUserScaleTeams(
     const res = await intraFetch(
       env,
       token,
-      `${API_BASE}/v2/users/${encodeURIComponent(login)}/scale_teams?page[size]=100&page[number]=${page}&sort=-id`,
+      `${API_BASE}/v2/users/${encodeURIComponent(login)}/scale_teams/as_corrected?page[size]=100&page[number]=${page}&sort=-id`,
       {},
       { op: "project.scale_teams" },
     );
@@ -417,7 +432,7 @@ export async function handleProjectScaleTeams(
     return textRes("Missing or invalid slug parameter", 400);
   }
 
-  const cacheKey = `PROJECT_SCALE_TEAMS_V1_${targetRaw}_${slugRaw}`;
+  const cacheKey = `PROJECT_SCALE_TEAMS_V2_${targetRaw}_${slugRaw}`;
   const cached =
     await env.BETTER_INTRA_KV.get<ProjectScaleTeamsPayload>(cacheKey, {
       type: "json",
