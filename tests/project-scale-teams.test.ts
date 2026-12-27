@@ -39,7 +39,7 @@ describe("normalizeScaleTeam", () => {
       endAt: "2026-02-01T10:15:00.000Z",
       durationMinutes: 15,
       grade: "ok",
-      flag: { name: "Ok", positive: true },
+      flag: { id: 1, name: "Ok", positive: true },
       scale: { id: 2, name: "Standard", kind: null },
       comment: "Good work",
       feedback: "Clean code",

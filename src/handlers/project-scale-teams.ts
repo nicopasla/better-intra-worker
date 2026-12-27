@@ -40,7 +40,7 @@ export interface NormalizedScaleTeam {
   durationMinutes: number | null;
   grade: string | null;
   finalMark: number | null;
-  flag: { name: string; positive: boolean } | null;
+  flag: { id: number | null; name: string; positive: boolean } | null;
   scale: { id: number | null; name: string | null; kind: string | null } | null;
   comment: string | null;
   feedback: string | null;
@@ -138,6 +138,7 @@ export function normalizeScaleTeam(raw: unknown): NormalizedScaleTeam | null {
 
   const flagRaw = item.flag && typeof item.flag === "object" ? item.flag : null;
   const flagName = asString(flagRaw?.name);
+  const flagId = asNumber(flagRaw?.id);
   const teamRaw = item.team && typeof item.team === "object" ? item.team : null;
   const teamUsers = Array.isArray(teamRaw?.users) ? teamRaw.users : [];
   const teamName = asString(teamRaw?.name);
@@ -164,9 +165,14 @@ export function normalizeScaleTeam(raw: unknown): NormalizedScaleTeam | null {
     durationMinutes,
     grade,
     finalMark: asNumber(item.final_mark),
-    flag: flagName
-      ? { name: flagName, positive: Boolean(flagRaw?.positive) }
-      : null,
+    flag:
+      flagRaw && (flagId != null || flagName)
+        ? {
+            id: flagId,
+            name: flagName ?? "",
+            positive: Boolean(flagRaw.positive),
+          }
+        : null,
     scale: scaleRaw
       ? {
           id: asNumber(scaleRaw.id),
@@ -440,7 +446,7 @@ export async function handleProjectScaleTeams(
     return textRes("Missing or invalid slug parameter", 400);
   }
 
-  const cacheKey = `PROJECT_SCALE_TEAMS_V3_${targetRaw}_${slugRaw}`;
+  const cacheKey = `PROJECT_SCALE_TEAMS_V4_${targetRaw}_${slugRaw}`;
   const cached =
     await env.BETTER_INTRA_KV.get<ProjectScaleTeamsPayload>(cacheKey, {
       type: "json",
