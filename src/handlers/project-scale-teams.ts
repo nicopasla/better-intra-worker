@@ -242,7 +242,15 @@ export function groupScaleTeamsByAttempt(
     if (!team) continue;
 
     const projectsUserId = projectsUserIdFor(item, login);
-    const key = projectsUserId != null ? `pu:${projectsUserId}` : `st:${team.id}`;
+    // Each retry creates its own team: group by team id so multiple retries
+    // (including flagged ones) stay separate attempts, while several
+    // evaluations of the same team remain together.
+    const key =
+      team.team?.id != null
+        ? `team:${team.team.id}`
+        : projectsUserId != null
+          ? `pu:${projectsUserId}`
+          : `st:${team.id}`;
     const beginMs = team.beginAt ? Date.parse(team.beginAt) : NaN;
     const begin = Number.isFinite(beginMs) ? beginMs : Number.MAX_SAFE_INTEGER;
     const existing = groups.get(key);
@@ -432,7 +440,7 @@ export async function handleProjectScaleTeams(
     return textRes("Missing or invalid slug parameter", 400);
   }
 
-  const cacheKey = `PROJECT_SCALE_TEAMS_V2_${targetRaw}_${slugRaw}`;
+  const cacheKey = `PROJECT_SCALE_TEAMS_V3_${targetRaw}_${slugRaw}`;
   const cached =
     await env.BETTER_INTRA_KV.get<ProjectScaleTeamsPayload>(cacheKey, {
       type: "json",

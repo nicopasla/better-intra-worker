@@ -160,6 +160,36 @@ describe("groupScaleTeamsByAttempt", () => {
     expect(attempts[0].scaleTeams.map((team) => team.id)).toEqual([2]);
   });
 
+  it("keeps retries separate even when they share projects_user_id", () => {
+    const raw = [
+      scaleTeam({
+        id: 1,
+        begin_at: "2026-01-01T10:00:00.000Z",
+        team: {
+          id: 10,
+          name: "t1",
+          project_id: 42,
+          users: [person("alice", { projects_user_id: 101 })],
+        },
+      }),
+      scaleTeam({
+        id: 2,
+        begin_at: "2026-02-01T10:00:00.000Z",
+        team: {
+          id: 11,
+          name: "t2",
+          project_id: 42,
+          users: [person("alice", { projects_user_id: 101 })],
+        },
+      }),
+    ];
+
+    const attempts = groupScaleTeamsByAttempt(raw, 42, "alice");
+    expect(attempts).toHaveLength(2);
+    expect(attempts.map((a) => a.attempt)).toEqual([2, 1]);
+    expect(attempts.map((a) => a.scaleTeams[0].id)).toEqual([2, 1]);
+  });
+
   it("groups multiple scale teams from the same retry", () => {
     const raw = [
       scaleTeam({
