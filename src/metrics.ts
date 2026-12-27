@@ -108,6 +108,7 @@ const STATIC_SEGMENTS = new Set([
   "profile-stats",
   "user",
   "profile",
+  "project-scale-teams",
   "subjects",
   "report",
   "custom-badges",
