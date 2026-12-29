@@ -334,8 +334,6 @@ export async function hashLogin(login: string): Promise<string> {
     .join("");
 }
 
-const pendingTokens = new WeakMap<Env, Promise<string>>();
-
 export async function getAppToken(env: Env): Promise<string> {
   const cached = await env.BETTER_INTRA_KV.get<{
     token: string;
@@ -346,49 +344,38 @@ export async function getAppToken(env: Env): Promise<string> {
     return cached.token;
   }
 
-  if (pendingTokens.has(env)) {
-    return pendingTokens.get(env)!;
-  }
+  // No cross-request promise sharing: Workers cannot settle a promise created
+  // by another request's context. The KV cache absorbs concurrent misses.
+  const res = await fetchIntra(
+    env,
+    "https://api.intra.42.fr/oauth/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: env.CLIENT_ID,
+        client_secret: env.CLIENT_SECRET,
+      }),
+    },
+    { op: "app_token" },
+  );
 
-  const promise = (async () => {
-    const res = await fetchIntra(
-      env,
-      "https://api.intra.42.fr/oauth/token",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "client_credentials",
-          client_id: env.CLIENT_ID,
-          client_secret: env.CLIENT_SECRET,
-        }),
-      },
-      { op: "app_token" },
-    );
+  if (!res.ok) throw new Error("Failed to get app token");
 
-    if (!res.ok) throw new Error("Failed to get app token");
+  const data = (await res.json()) as TokenResponse;
+  const token = data.access_token;
+  if (!token) throw new Error("Missing access_token in app token response");
+  const expiresIn = Math.max(60, (data.expires_in ?? 7200) - 60);
+  const expires = Date.now() + expiresIn * 1000;
 
-    const data = (await res.json()) as TokenResponse;
-    const token = data.access_token;
-    if (!token) throw new Error("Missing access_token in app token response");
-    const expiresIn = Math.max(60, (data.expires_in ?? 7200) - 60);
-    const expires = Date.now() + expiresIn * 1000;
+  await env.BETTER_INTRA_KV.put(
+    APP_TOKEN_CACHE,
+    JSON.stringify({ token, expires }),
+    { expirationTtl: expiresIn },
+  );
 
-    await env.BETTER_INTRA_KV.put(
-      APP_TOKEN_CACHE,
-      JSON.stringify({ token, expires }),
-      { expirationTtl: expiresIn },
-    );
-
-    return token;
-  })();
-
-  pendingTokens.set(env, promise);
-  try {
-    return await promise;
-  } finally {
-    pendingTokens.delete(env);
-  }
+  return token;
 }
 
 export interface CursusInfo {
@@ -642,16 +629,15 @@ const transient = (detail: string): TokenResult => ({
   failure: { reason: "transient", detail },
 });
 
-const inflightRefreshes = new Map<string, Promise<TokenResult>>();
-
 /**
  * Resolves a usable 42 user token, classifying failures so callers can respond
  * with the right HTTP status:
  *  - `reconnect` → the user's token is gone/invalid and they must re-auth (401)
  *  - `transient` → temporary (Cloudflare challenge, rate limit, 5xx, network) (503)
  *
- * Concurrent calls for the same login within an isolate share one resolution,
- * since 42 refresh tokens are single-use/rotating (racing them 401s).
+ * Concurrent refreshes are not shared across requests (Workers cannot settle
+ * a promise created in another request's context); when a rotating refresh
+ * token loses the race, resolveUserTokenInner re-reads the fresh D1 token.
  */
 export interface ResolveTokenOptions {
   /** Refresh even if still valid, once fewer than this many ms remain. */
@@ -667,17 +653,7 @@ export function resolveUserToken(
   country?: string | null,
   opts?: ResolveTokenOptions,
 ): Promise<TokenResult> {
-  const existing = inflightRefreshes.get(loginParam);
-  if (existing) return existing;
-  const promise = resolveUserTokenInner(
-    env,
-    userData,
-    loginParam,
-    country,
-    opts,
-  ).finally(() => inflightRefreshes.delete(loginParam));
-  inflightRefreshes.set(loginParam, promise);
-  return promise;
+  return resolveUserTokenInner(env, userData, loginParam, country, opts);
 }
 
 async function resolveUserTokenInner(

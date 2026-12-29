@@ -1,21 +1,20 @@
 import { Env } from "../types";
 
-let tableReady: Promise<void> | null = null;
+let tableReady = false;
 
 /** Lazily creates the tiny login → custom-avatar URL table. */
-export function ensureCustomAvatarsTable(env: Env): Promise<void> {
-  if (!tableReady) {
-    tableReady = env.better_intra_d1
+export async function ensureCustomAvatarsTable(env: Env): Promise<void> {
+  if (tableReady) return;
+  try {
+    await env.better_intra_d1
       .prepare(
         "CREATE TABLE IF NOT EXISTS custom_avatars (login TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT (unixepoch()))",
       )
-      .run()
-      .then(() => undefined)
-      .catch(() => {
-        tableReady = null;
-      });
+      .run();
+    tableReady = true;
+  } catch {
+    tableReady = false;
   }
-  return tableReady;
 }
 
 export function isAvatarUrl(url: string): boolean {

@@ -349,15 +349,11 @@ export async function refreshBoard(env: Env): Promise<TransitBoard> {
   return board;
 }
 
-/** Concurrent requests in the same isolate share one upstream refresh. */
-let inflight: Promise<TransitBoard> | null = null;
-
 function refreshOnce(env: Env): Promise<TransitBoard> {
-  if (inflight) return inflight;
-  inflight = refreshBoard(env).finally(() => {
-    inflight = null;
-  });
-  return inflight;
+  // No cross-request promise sharing: Workers cannot settle a promise created
+  // by another request's context. Concurrent refreshes just fetch twice; the
+  // KV board cache serves the common case.
+  return refreshBoard(env);
 }
 
 function respond(board: TransitBoard, method: string): Response {
