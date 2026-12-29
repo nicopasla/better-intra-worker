@@ -15,6 +15,12 @@ export const FEATURES = [
     description:
       "Restyles projects.intra.42.fr (project page, list, graph, teams, feedbacks, sidebar).",
   },
+  {
+    id: "v3_sidebar",
+    label: "v3 sidebar tools",
+    description:
+      "Adds Friends, Projects, More and the avatar to the v3 sidebar and moves E-learning, Forum and Companies into More and Meta.",
+  },
 ] as const;
 
 export type FeatureId = (typeof FEATURES)[number]["id"];

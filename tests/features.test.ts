@@ -53,6 +53,7 @@ describe("normalizeLogin", () => {
 describe("isKnownFeature", () => {
   it("only accepts registry ids", () => {
     expect(isKnownFeature("projects_restyle")).toBe(true);
+    expect(isKnownFeature("v3_sidebar")).toBe(true);
     expect(isKnownFeature("nope")).toBe(false);
   });
 });
