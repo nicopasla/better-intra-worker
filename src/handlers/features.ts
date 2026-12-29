@@ -10,16 +10,10 @@ import { parseLogins } from "./custom-badges";
 
 export const FEATURES = [
   {
-    id: "projects_restyle",
-    label: "Projects restyle",
+    id: "v2",
+    label: "Better Intra v2",
     description:
-      "Restyles projects.intra.42.fr (project page, list, graph, teams, feedbacks, sidebar).",
-  },
-  {
-    id: "v3_sidebar",
-    label: "v3 sidebar tools",
-    description:
-      "Adds Friends, Projects, More and the avatar to the v3 sidebar and moves E-learning, Forum and Companies into More and Meta.",
+      "Beta of Better Intra v2: sidebar/top-bar tools, Meta shortcuts, and the restyled projects, events, profile and shop pages.",
   },
 ] as const;
 
@@ -172,32 +166,23 @@ async function logAction(
 type FeatureRow = { feature: string; enabled: number; count: number };
 
 async function featureRows(env: Env): Promise<FeatureRow[]> {
-  const rows = await env.better_intra_d1
-    .prepare(
-      `SELECT s.feature AS feature, COALESCE(s.enabled, 1) AS enabled, COUNT(f.login) AS count
-         FROM feature_state s
-         LEFT JOIN user_features f ON f.feature = s.feature
-        GROUP BY s.feature`,
-    )
-    .all<FeatureRow>();
-  const known = new Map((rows.results ?? []).map((row) => [row.feature, row]));
-
+  const rows: FeatureRow[] = [];
   for (const feature of FEATURES) {
-    if (!known.has(feature.id)) {
-      const count = await env.better_intra_d1
-        .prepare("SELECT COUNT(*) AS n FROM user_features WHERE feature = ?")
-        .bind(feature.id)
-        .first<{ n: number }>();
-      known.set(feature.id, {
-        feature: feature.id,
-        enabled: 1,
-        count: count?.n ?? 0,
-      });
-    }
+    const state = await env.better_intra_d1
+      .prepare("SELECT enabled FROM feature_state WHERE feature = ?")
+      .bind(feature.id)
+      .first<{ enabled: number }>();
+    const count = await env.better_intra_d1
+      .prepare("SELECT COUNT(*) AS n FROM user_features WHERE feature = ?")
+      .bind(feature.id)
+      .first<{ n: number }>();
+    rows.push({
+      feature: feature.id,
+      enabled: state ? state.enabled : 1,
+      count: count?.n ?? 0,
+    });
   }
-  return [...known.values()].sort((a, b) =>
-    a.feature.localeCompare(b.feature),
-  );
+  return rows.sort((a, b) => a.feature.localeCompare(b.feature));
 }
 
 async function dashboard(env: Env, email: string, csrf: string): Promise<Response> {

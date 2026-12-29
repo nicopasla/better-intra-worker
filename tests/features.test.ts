@@ -52,8 +52,9 @@ describe("normalizeLogin", () => {
 
 describe("isKnownFeature", () => {
   it("only accepts registry ids", () => {
-    expect(isKnownFeature("projects_restyle")).toBe(true);
-    expect(isKnownFeature("v3_sidebar")).toBe(true);
+    expect(isKnownFeature("v2")).toBe(true);
+    expect(isKnownFeature("projects_restyle")).toBe(false);
+    expect(isKnownFeature("v3_sidebar")).toBe(false);
     expect(isKnownFeature("nope")).toBe(false);
   });
 });
@@ -94,18 +95,18 @@ describe("handleFeatures", () => {
   it("returns the allowlisted known features", async () => {
     const response = await handleFeatures(
       request("session-token"),
-      env(["projects_restyle", "unknown_feature"]),
+      env(["v2", "unknown_feature"]),
       data,
     );
     expect(await response.json()).toEqual({
-      features: ["projects_restyle"],
+      features: ["v2"],
     });
   });
 
   it("returns nothing when the login is missing", async () => {
     const response = await handleFeatures(
       request("session-token"),
-      env(["projects_restyle"]),
+      env(["v2"]),
       { sessionTokens: ["session-token"] },
     );
     expect(await response.json()).toEqual({ features: [] });
