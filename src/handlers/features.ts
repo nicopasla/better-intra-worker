@@ -1,7 +1,11 @@
 import { Env, UserData } from "../types";
 import { getBearerToken, jsonRes, textRes, validateSession } from "../utils";
 import { parseLogins } from "./custom-badges";
-import { normalizeBirthdayName, parseBirthdayDate } from "./birthdays";
+import {
+  ensureBirthdaysTable,
+  normalizeBirthdayName,
+  parseBirthdayDate,
+} from "./birthdays";
 
 /**
  * Beta features: a generic per-login allowlist with a global kill switch per
@@ -535,12 +539,16 @@ type BirthdayRecord = {
 };
 
 async function birthdayRows(env: Env): Promise<BirthdayRecord[]> {
-  const rows = await env.better_intra_d1
-    .prepare(
-      "SELECT login, name, month, day FROM birthdays ORDER BY month, day, name",
-    )
-    .all<BirthdayRecord>();
-  return rows.results ?? [];
+  try {
+    const rows = await env.better_intra_d1
+      .prepare(
+        "SELECT login, name, month, day FROM birthdays ORDER BY month, day, name",
+      )
+      .all<BirthdayRecord>();
+    return rows.results ?? [];
+  } catch {
+    return [];
+  }
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
@@ -612,6 +620,11 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   const url = new URL(request.url);
   // On the admin hostname the dashboard lives at "/" too.
   const path = url.pathname === "/" ? "/admin" : url.pathname;
+
+  if (path.startsWith("/admin/birthdays")) {
+    await ensureBirthdaysTable(env);
+  }
+
   let csrf = getCookie(request, SESSION_COOKIE);
   if (!csrf) csrf = crypto.randomUUID();
 

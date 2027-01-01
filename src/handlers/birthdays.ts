@@ -73,6 +73,28 @@ export function normalizeBirthdayRow(row: BirthdayRow | null | undefined): Birth
   return { login, name, month, day };
 }
 
+/**
+ * Creates the birthdays table on first use so a freshly deployed worker works
+ * even before `schema.sql` has been applied to the remote database.
+ */
+export async function ensureBirthdaysTable(env: Env): Promise<void> {
+  try {
+    await env.better_intra_d1
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS birthdays (
+          login TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          month INTEGER NOT NULL,
+          day INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+        )`,
+      )
+      .run();
+  } catch {
+    /* D1 unavailable; callers handle missing data gracefully */
+  }
+}
+
 export async function readBirthday(
   env: Env,
   login: string,
