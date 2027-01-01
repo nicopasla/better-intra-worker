@@ -562,8 +562,8 @@ async function birthdaysPage(
     <form class="flex flex-col gap-2 sm:flex-row sm:flex-wrap" method="post" action="/admin/birthdays/add">
       ${csrfField(csrf)}
       <input class="input input-bordered input-sm w-full sm:w-48" type="text" name="login" placeholder="42 login" autocomplete="off" required>
-      <input class="input input-bordered input-sm w-full sm:w-28" type="number" name="month" placeholder="Month (1-12)" min="1" max="12" required>
       <input class="input input-bordered input-sm w-full sm:w-28" type="number" name="day" placeholder="Day (1-31)" min="1" max="31" required>
+      <input class="input input-bordered input-sm w-full sm:w-28" type="number" name="month" placeholder="Month (1-12)" min="1" max="12" required>
       <button class="btn btn-primary btn-sm" type="submit">Save</button>
     </form>
   </div>
@@ -580,7 +580,7 @@ async function birthdaysPage(
                 ${rows
                   .map(
                     (row) => `<tr>
-                      <td class="whitespace-nowrap text-sm font-semibold">${pad2(row.month)}-${pad2(row.day)}</td>
+                      <td class="whitespace-nowrap text-sm font-semibold">${pad2(row.day)}-${pad2(row.month)}</td>
                       <td><code class="text-xs">${escapeHtml(row.login)}</code></td>
                       <td class="text-right">
                         <form method="post" action="/admin/birthdays/delete" onsubmit="return confirm('Remove this birthday?')">

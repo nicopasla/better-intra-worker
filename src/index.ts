@@ -117,7 +117,16 @@ const worker = {
     }
 
     if (isAdmin) {
-      return handleAdmin(request, env);
+      try {
+        return await handleAdmin(request, env);
+      } catch (error) {
+        console.error("[admin]", error);
+        const message = error instanceof Error ? error.message : String(error);
+        return new Response(`Admin error: ${message}`, {
+          status: 500,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
     }
 
     if (url.pathname === "/login") {
