@@ -1,11 +1,7 @@
 import { Env, UserData } from "../types";
 import { getBearerToken, jsonRes, textRes, validateSession } from "../utils";
 import { parseLogins } from "./custom-badges";
-import {
-  ensureBirthdaysTable,
-  normalizeBirthdayName,
-  parseBirthdayDate,
-} from "./birthdays";
+import { ensureBirthdaysTable, parseBirthdayDate } from "./birthdays";
 
 /**
  * Beta features: a generic per-login allowlist with a global kill switch per
@@ -533,7 +529,6 @@ async function badgePage(
 
 type BirthdayRecord = {
   login: string;
-  name: string;
   month: number;
   day: number;
 };
@@ -542,7 +537,7 @@ async function birthdayRows(env: Env): Promise<BirthdayRecord[]> {
   try {
     const rows = await env.better_intra_d1
       .prepare(
-        "SELECT login, name, month, day FROM birthdays ORDER BY month, day, name",
+        "SELECT login, month, day FROM birthdays ORDER BY month, day, login",
       )
       .all<BirthdayRecord>();
     return rows.results ?? [];
@@ -566,9 +561,9 @@ async function birthdaysPage(
     <p class="text-sm opacity-70">Shown as a confetti easter egg on the person's profile on their birthday. Only the month and day are stored.</p>
     <form class="flex flex-col gap-2 sm:flex-row sm:flex-wrap" method="post" action="/admin/birthdays/add">
       ${csrfField(csrf)}
-      <input class="input input-bordered input-sm w-full sm:w-40" type="text" name="login" placeholder="42 login" autocomplete="off" required>
-      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="name" placeholder="Display name" autocomplete="off" maxlength="64" required>
-      <input class="input input-bordered input-sm w-full sm:w-40" type="date" name="date" required>
+      <input class="input input-bordered input-sm w-full sm:w-48" type="text" name="login" placeholder="42 login" autocomplete="off" required>
+      <input class="input input-bordered input-sm w-full sm:w-28" type="number" name="month" placeholder="Month (1-12)" min="1" max="12" required>
+      <input class="input input-bordered input-sm w-full sm:w-28" type="number" name="day" placeholder="Day (1-31)" min="1" max="31" required>
       <button class="btn btn-primary btn-sm" type="submit">Save</button>
     </form>
   </div>
@@ -580,13 +575,12 @@ async function birthdaysPage(
       rows.length
         ? `<div class="w-full max-w-full overflow-x-auto">
             <table class="table table-zebra table-sm">
-              <thead><tr><th>Date</th><th>Name</th><th>Login</th><th class="text-right"></th></tr></thead>
+              <thead><tr><th>Date</th><th>Login</th><th class="text-right"></th></tr></thead>
               <tbody>
                 ${rows
                   .map(
                     (row) => `<tr>
                       <td class="whitespace-nowrap text-sm font-semibold">${pad2(row.month)}-${pad2(row.day)}</td>
-                      <td class="text-sm">${escapeHtml(row.name)}</td>
                       <td><code class="text-xs">${escapeHtml(row.login)}</code></td>
                       <td class="text-right">
                         <form method="post" action="/admin/birthdays/delete" onsubmit="return confirm('Remove this birthday?')">
@@ -655,23 +649,24 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
 
     if (path === "/admin/birthdays/add") {
       const login = normalizeLogin(form.get("login"));
-      const name = normalizeBirthdayName(form.get("name"));
-      const date = parseBirthdayDate(form.get("date"));
-      if (!login || !name || !date) return redirect("/admin/birthdays");
+      const date = parseBirthdayDate(
+        `${String(form.get("month") ?? "")}-${String(form.get("day") ?? "")}`,
+      );
+      if (!login || !date) return redirect("/admin/birthdays");
       await env.better_intra_d1
         .prepare(
-          `INSERT INTO birthdays (login, name, month, day, updated_at)
-           VALUES (?, ?, ?, ?, unixepoch())
-           ON CONFLICT(login) DO UPDATE SET name = excluded.name, month = excluded.month, day = excluded.day, updated_at = excluded.updated_at`,
+          `INSERT INTO birthdays (login, month, day, updated_at)
+           VALUES (?, ?, ?, unixepoch())
+           ON CONFLICT(login) DO UPDATE SET month = excluded.month, day = excluded.day, updated_at = excluded.updated_at`,
         )
-        .bind(login, name, date.month, date.day)
+        .bind(login, date.month, date.day)
         .run();
       await logAction(
         env,
         email,
         "birthday.add",
         login,
-        `${name} (${pad2(date.month)}-${pad2(date.day)})`,
+        `${pad2(date.month)}-${pad2(date.day)}`,
       );
       return redirect("/admin/birthdays");
     }

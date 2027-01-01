@@ -250,11 +250,9 @@ CREATE TABLE IF NOT EXISTS admin_audit (
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created
   ON admin_audit (created_at DESC);
 
--- Admin-managed birthdays (month/day only, displayed with the person's name as
--- a birthday easter egg on their profile).
+-- Admin-managed birthdays (month/day only). Drives the birthday easter egg.
 CREATE TABLE IF NOT EXISTS birthdays (
   login TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
   month INTEGER NOT NULL,
   day INTEGER NOT NULL,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())

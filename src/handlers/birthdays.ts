@@ -2,39 +2,29 @@ import { Env, UserData } from "../types";
 import { getBearerToken, jsonRes, textRes, validateSession } from "../utils";
 
 /**
- * Admin-managed birthdays. One row per login with the person's display name
- * and the month/day of their birthday (no year is stored). The extension reads
- * its own (or a viewed profile's) record through the authenticated endpoint
- * and shows a birthday easter egg when the date matches today.
+ * Admin-managed birthdays. One row per login with the month/day of the
+ * person's birthday (no year is stored). The extension reads its own (or a
+ * viewed profile's) record through the authenticated endpoint and shows a
+ * birthday easter egg when the date matches today.
  */
 
 export interface Birthday {
   login: string;
-  name: string;
   month: number;
   day: number;
 }
 
 export interface BirthdayRow {
   login: string;
-  name: string;
   month: number;
   day: number;
 }
 
-const MAX_NAME_LENGTH = 64;
 const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-/** Trims the birthday display name (the name shown in the greeting). */
-export function normalizeBirthdayName(raw: unknown): string | null {
-  const value = String(raw ?? "").trim();
-  if (!value) return null;
-  return value.slice(0, MAX_NAME_LENGTH);
-}
-
 /**
- * Accepts `YYYY-MM-DD` (from `<input type="date">`) or `MM-DD`, keeping only
- * the month and day. February 29 is allowed.
+ * Accepts `YYYY-MM-DD` or `MM-DD`, keeping only the month and day. February 29
+ * is allowed.
  */
 export function parseBirthdayDate(
   raw: unknown,
@@ -52,15 +42,15 @@ export function parseBirthdayDate(
   return { month, day };
 }
 
-export function normalizeBirthdayRow(row: BirthdayRow | null | undefined): Birthday | null {
+export function normalizeBirthdayRow(
+  row: BirthdayRow | null | undefined,
+): Birthday | null {
   if (!row) return null;
   const login = String(row.login ?? "").trim().toLowerCase();
-  const name = normalizeBirthdayName(row.name);
   const month = Number(row.month);
   const day = Number(row.day);
   if (
     !login ||
-    !name ||
     !Number.isInteger(month) ||
     month < 1 ||
     month > 12 ||
@@ -70,7 +60,7 @@ export function normalizeBirthdayRow(row: BirthdayRow | null | undefined): Birth
   ) {
     return null;
   }
-  return { login, name, month, day };
+  return { login, month, day };
 }
 
 /**
@@ -83,7 +73,6 @@ export async function ensureBirthdaysTable(env: Env): Promise<void> {
       .prepare(
         `CREATE TABLE IF NOT EXISTS birthdays (
           login TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
           month INTEGER NOT NULL,
           day INTEGER NOT NULL,
           updated_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -104,7 +93,7 @@ export async function readBirthday(
   try {
     const row = await env.better_intra_d1
       .prepare(
-        "SELECT login, name, month, day FROM birthdays WHERE login = ? LIMIT 1",
+        "SELECT login, month, day FROM birthdays WHERE login = ? LIMIT 1",
       )
       .bind(target)
       .first<BirthdayRow>();

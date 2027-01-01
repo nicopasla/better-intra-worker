@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   handleBirthdays,
-  normalizeBirthdayName,
   normalizeBirthdayRow,
   parseBirthdayDate,
 } from "../src/handlers/birthdays";
@@ -54,35 +53,21 @@ describe("parseBirthdayDate", () => {
   });
 });
 
-describe("normalizeBirthdayName", () => {
-  it("trims, caps length and rejects empty names", () => {
-    expect(normalizeBirthdayName("  Ada  ")).toBe("Ada");
-    expect(normalizeBirthdayName("x".repeat(100))?.length).toBe(64);
-    expect(normalizeBirthdayName("   ")).toBeNull();
-  });
-});
-
 describe("normalizeBirthdayRow", () => {
   it("keeps valid rows", () => {
     expect(
       normalizeBirthdayRow({
         login: "JDoe",
-        name: "Ada",
         month: 4,
         day: 9,
       }),
-    ).toEqual({ login: "jdoe", name: "Ada", month: 4, day: 9 });
+    ).toEqual({ login: "jdoe", month: 4, day: 9 });
   });
 
   it("drops invalid rows", () => {
+    expect(normalizeBirthdayRow({ login: "", month: 4, day: 9 })).toBeNull();
     expect(
-      normalizeBirthdayRow({ login: "", name: "Ada", month: 4, day: 9 }),
-    ).toBeNull();
-    expect(
-      normalizeBirthdayRow({ login: "jdoe", name: "", month: 4, day: 9 }),
-    ).toBeNull();
-    expect(
-      normalizeBirthdayRow({ login: "jdoe", name: "Ada", month: 2, day: 31 }),
+      normalizeBirthdayRow({ login: "jdoe", month: 2, day: 31 }),
     ).toBeNull();
   });
 });
@@ -98,12 +83,12 @@ describe("handleBirthdays", () => {
   it("returns the target's birthday", async () => {
     const response = await handleBirthdays(
       request("session-token"),
-      env({ login: "jdoe", name: "Ada", month: 4, day: 9 }),
+      env({ login: "jdoe", month: 4, day: 9 }),
       data,
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      birthday: { login: "jdoe", name: "Ada", month: 4, day: 9 },
+      birthday: { login: "jdoe", month: 4, day: 9 },
     });
   });
 
