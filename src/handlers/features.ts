@@ -1,6 +1,7 @@
 import { Env, UserData } from "../types";
 import { getBearerToken, jsonRes, textRes, validateSession } from "../utils";
 import { parseLogins } from "./custom-badges";
+import { normalizeBirthdayName, parseBirthdayDate } from "./birthdays";
 
 /**
  * Beta features: a generic per-login allowlist with a global kill switch per
@@ -131,6 +132,7 @@ function page(title: string, body: string, email: string): Response {
     <nav class="flex items-center gap-1">
       <a class="btn btn-ghost btn-sm" href="/admin"${title === "Features" ? ' aria-current="page"' : ""}>Features</a>
       <a class="btn btn-ghost btn-sm" href="/admin/badges"${title === "Badges" ? ' aria-current="page"' : ""}>Badges</a>
+      <a class="btn btn-ghost btn-sm" href="/admin/birthdays"${title === "Birthdays" ? ' aria-current="page"' : ""}>Birthdays</a>
       <a class="btn btn-ghost btn-sm" href="/admin/logs"${title === "Logs" ? ' aria-current="page"' : ""}>Logs</a>
     </nav>
     <span class="w-full truncate text-xs opacity-60 sm:w-auto">${escapeHtml(email)}</span>
@@ -525,6 +527,79 @@ async function badgePage(
   return page("Badges", body, email);
 }
 
+type BirthdayRecord = {
+  login: string;
+  name: string;
+  month: number;
+  day: number;
+};
+
+async function birthdayRows(env: Env): Promise<BirthdayRecord[]> {
+  const rows = await env.better_intra_d1
+    .prepare(
+      "SELECT login, name, month, day FROM birthdays ORDER BY month, day, name",
+    )
+    .all<BirthdayRecord>();
+  return rows.results ?? [];
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+async function birthdaysPage(
+  env: Env,
+  email: string,
+  csrf: string,
+): Promise<Response> {
+  const rows = await birthdayRows(env);
+  const body = `
+<section class="card mb-4 border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <h2 class="card-title text-base">Add birthday</h2>
+    <p class="text-sm opacity-70">Shown as a confetti easter egg on the person's profile on their birthday. Only the month and day are stored.</p>
+    <form class="flex flex-col gap-2 sm:flex-row sm:flex-wrap" method="post" action="/admin/birthdays/add">
+      ${csrfField(csrf)}
+      <input class="input input-bordered input-sm w-full sm:w-40" type="text" name="login" placeholder="42 login" autocomplete="off" required>
+      <input class="input input-bordered input-sm w-full sm:flex-1" type="text" name="name" placeholder="Display name" autocomplete="off" maxlength="64" required>
+      <input class="input input-bordered input-sm w-full sm:w-40" type="date" name="date" required>
+      <button class="btn btn-primary btn-sm" type="submit">Save</button>
+    </form>
+  </div>
+</section>
+<section class="card border border-base-300 bg-base-100 shadow-sm">
+  <div class="card-body min-w-0 gap-3">
+    <h2 class="card-title text-base">Birthdays (${rows.length})</h2>
+    ${
+      rows.length
+        ? `<div class="w-full max-w-full overflow-x-auto">
+            <table class="table table-zebra table-sm">
+              <thead><tr><th>Date</th><th>Name</th><th>Login</th><th class="text-right"></th></tr></thead>
+              <tbody>
+                ${rows
+                  .map(
+                    (row) => `<tr>
+                      <td class="whitespace-nowrap text-sm font-semibold">${pad2(row.month)}-${pad2(row.day)}</td>
+                      <td class="text-sm">${escapeHtml(row.name)}</td>
+                      <td><code class="text-xs">${escapeHtml(row.login)}</code></td>
+                      <td class="text-right">
+                        <form method="post" action="/admin/birthdays/delete" onsubmit="return confirm('Remove this birthday?')">
+                          ${csrfField(csrf)}
+                          <input type="hidden" name="login" value="${escapeHtml(row.login)}">
+                          <button class="btn btn-ghost btn-xs" type="submit">Delete</button>
+                        </form>
+                      </td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : '<p class="text-sm opacity-60">No birthdays yet.</p>'
+    }
+  </div>
+</section>`;
+  return page("Birthdays", body, email);
+}
+
 export async function handleAdmin(request: Request, env: Env): Promise<Response> {
   const email = isAdminEmail(request, env);
   if (!email) {
@@ -563,6 +638,41 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         status: 403,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
+    }
+
+    if (path === "/admin/birthdays/add") {
+      const login = normalizeLogin(form.get("login"));
+      const name = normalizeBirthdayName(form.get("name"));
+      const date = parseBirthdayDate(form.get("date"));
+      if (!login || !name || !date) return redirect("/admin/birthdays");
+      await env.better_intra_d1
+        .prepare(
+          `INSERT INTO birthdays (login, name, month, day, updated_at)
+           VALUES (?, ?, ?, ?, unixepoch())
+           ON CONFLICT(login) DO UPDATE SET name = excluded.name, month = excluded.month, day = excluded.day, updated_at = excluded.updated_at`,
+        )
+        .bind(login, name, date.month, date.day)
+        .run();
+      await logAction(
+        env,
+        email,
+        "birthday.add",
+        login,
+        `${name} (${pad2(date.month)}-${pad2(date.day)})`,
+      );
+      return redirect("/admin/birthdays");
+    }
+
+    if (path === "/admin/birthdays/delete") {
+      const login = normalizeLogin(form.get("login"));
+      if (login) {
+        await env.better_intra_d1
+          .prepare("DELETE FROM birthdays WHERE login = ?")
+          .bind(login)
+          .run();
+        await logAction(env, email, "birthday.delete", login, null);
+      }
+      return redirect("/admin/birthdays");
     }
 
     if (path === "/admin/badges/add") {
@@ -708,6 +818,8 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   let response: Response;
   if (path === "/admin") response = await dashboard(env, email, csrf);
   else if (path === "/admin/badges") response = await badgesPage(env, email, csrf);
+  else if (path === "/admin/birthdays")
+    response = await birthdaysPage(env, email, csrf);
   else if (badgeSlug) response = await badgePage(env, email, csrf, badgeSlug);
   else if (path === "/admin/logs") response = await logsPage(env, email);
   else if (featureId && isKnownFeature(featureId))

@@ -67,6 +67,7 @@ import { handleStibLines } from "./handlers/gtfs";
 import { handleStats } from "./handlers/stats";
 import { handleImageUpload } from "./handlers/image-upload";
 import { handleCustomBadges } from "./handlers/custom-badges";
+import { handleBirthdays } from "./handlers/birthdays";
 import { handleImageServe } from "./handlers/image-serve";
 import { handleAssetProxy, handleAvatarProxy } from "./handlers/avatar";
 import { Env, UserData } from "./types";
@@ -442,6 +443,10 @@ const worker = {
 
     if (url.pathname === "/api/v1/private/custom-badges") {
       return handleCustomBadges(request, env, loginParam, existingData);
+    }
+
+    if (url.pathname === "/api/v1/private/birthdays") {
+      return handleBirthdays(request, env, existingData);
     }
 
     if (url.pathname === "/api/v1/private/calendar/token") {
