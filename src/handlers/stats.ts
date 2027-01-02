@@ -20,6 +20,7 @@ type StatsPayload = {
   newLast30Days: number;
   newLast14Days: number;
   newLast7Days: number;
+  newLastYear: number;
   history: HistoryPoint[];
   countries: CountryStats[];
 };
@@ -35,6 +36,18 @@ async function countSince(env: Env, cutoff: number): Promise<number> {
 function countNew(env: Env, days: number): Promise<number> {
   const cutoff = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
   return countSince(env, cutoff);
+}
+
+/** Users created during the previous calendar year (UTC). */
+async function countLastYear(env: Env): Promise<number> {
+  const year = new Date().getUTCFullYear() - 1;
+  const start = Date.UTC(year, 0, 1) / 1000;
+  const end = Date.UTC(year + 1, 0, 1) / 1000;
+  const [sinceStart, sinceEnd] = await Promise.all([
+    countSince(env, start - 1),
+    countSince(env, end - 1),
+  ]);
+  return Math.max(0, sinceStart - sinceEnd);
 }
 
 function countNewToday(env: Env): Promise<number> {
@@ -64,14 +77,21 @@ async function buildStats(env: Env): Promise<StatsPayload> {
     .prepare("SELECT COUNT(*) AS c FROM users")
     .first<{ c: number }>();
 
-  const [newToday, newLast30Days, newLast14Days, newLast7Days, history] =
-    await Promise.all([
-      countNewToday(env),
-      countNew(env, 30),
-      countNew(env, 14),
-      countNew(env, 7),
-      buildHistory(env),
-    ]);
+  const [
+    newToday,
+    newLast30Days,
+    newLast14Days,
+    newLast7Days,
+    newLastYear,
+    history,
+  ] = await Promise.all([
+    countNewToday(env),
+    countNew(env, 30),
+    countNew(env, 14),
+    countNew(env, 7),
+    countLastYear(env),
+    buildHistory(env),
+  ]);
 
   const { results } = await env.better_intra_d1
     .prepare(
@@ -98,6 +118,7 @@ async function buildStats(env: Env): Promise<StatsPayload> {
     newLast30Days,
     newLast14Days,
     newLast7Days,
+    newLastYear,
     history,
     countries: (results || []).map((r) => ({
       country: r.country,

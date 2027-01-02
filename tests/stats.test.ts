@@ -98,6 +98,7 @@ describe("handleStats", () => {
       newLast30Days: 0,
       newLast14Days: 0,
       newLast7Days: 0,
+      newLastYear: 0,
       history: [],
       countries: [],
     });
@@ -218,5 +219,31 @@ describe("handleStats", () => {
     expect([...dates].sort()).toEqual(dates);
     expect(body.history.map((p) => p.total)).toEqual([2, 3, 4]);
     expect(body.history.at(-1)?.total).toBe(body.total);
+  });
+
+  it("counts users created in the previous calendar year", async () => {
+    const year = new Date().getUTCFullYear() - 1;
+    const at = (month: number, day: number) =>
+      Date.UTC(year, month, day) / 1000;
+    d1.rows = [
+      {
+        country: "BE",
+        campus: "Brussels",
+        created_at: Date.UTC(year - 1, 11, 31, 23, 59, 59) / 1000,
+      },
+      { country: "BE", campus: "Brussels", created_at: at(0, 1) },
+      { country: "FR", campus: "Paris", created_at: at(5, 15) },
+      {
+        country: "DE",
+        campus: "Berlin",
+        created_at: Date.UTC(year + 1, 0, 1) / 1000,
+      },
+    ];
+
+    const res = await handleStats(new Request("https://x/stats"), env);
+    const body = (await res.json()) as { newLastYear: number; total: number };
+
+    expect(body.total).toBe(4);
+    expect(body.newLastYear).toBe(2);
   });
 });
