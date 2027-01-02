@@ -83,6 +83,47 @@ export async function handleFeatures(
   return jsonRes({ features });
 }
 
+/** `POST /api/v1/private/features/join?login=…` — self-serve beta opt-in. */
+export async function handleJoinFeature(
+  request: Request,
+  env: Env,
+  data: UserData | null,
+): Promise<Response> {
+  if (request.method !== "POST") return textRes("Method not allowed", 405);
+  if (!data) return textRes("Unauthorized", 401);
+  const token = getBearerToken(request);
+  if (!token || !validateSession(data, token)) {
+    return textRes("Unauthorized", 401);
+  }
+
+  const login = normalizeLogin(data.fortyTwoLogin);
+  if (!login) return textRes("Missing 42 login", 400);
+
+  let body: { feature?: unknown };
+  try {
+    body = (await request.json()) as { feature?: unknown };
+  } catch {
+    return textRes("Invalid JSON", 400);
+  }
+  const feature = typeof body.feature === "string" ? body.feature.trim() : "";
+  if (!isKnownFeature(feature)) return textRes("Unknown feature", 400);
+
+  const state = await env.better_intra_d1
+    .prepare("SELECT enabled FROM feature_state WHERE feature = ?")
+    .bind(feature)
+    .first<{ enabled: number } | null>();
+  if (state && !state.enabled) return textRes("Feature is disabled", 403);
+
+  await env.better_intra_d1
+    .prepare(
+      "INSERT INTO user_features (login, feature, added_by, note) VALUES (?, ?, 'self', 'joined from extension') ON CONFLICT(login, feature) DO NOTHING",
+    )
+    .bind(login, feature)
+    .run();
+
+  return jsonRes({ ok: true, features: [feature] });
+}
+
 const escapeHtml = (value: string): string =>
   value.replace(
     /[&<>"']/g,

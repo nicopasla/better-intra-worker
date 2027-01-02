@@ -14,7 +14,11 @@ import { handleSessions } from "./handlers/sessions";
 import { handleGhProxy } from "./handlers/gh-proxy";
 import { handleEvaluations } from "./handlers/evaluations";
 import { handleMe } from "./handlers/me";
-import { handleAdmin, handleFeatures } from "./handlers/features";
+import {
+  handleAdmin,
+  handleFeatures,
+  handleJoinFeature,
+} from "./handlers/features";
 import { handleMyCampus } from "./handlers/campus-access";
 import { handleEvents, handleEventSubscribers } from "./handlers/events";
 import {
@@ -358,6 +362,10 @@ const worker = {
 
     if (url.pathname === "/api/v1/private/features") {
       return handleFeatures(request, env, existingData);
+    }
+
+    if (url.pathname === "/api/v1/private/features/join") {
+      return handleJoinFeature(request, env, existingData);
     }
 
     if (url.pathname === "/api/v1/private/me") {

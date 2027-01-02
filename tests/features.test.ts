@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   handleFeatures,
+  handleJoinFeature,
   isAdminEmail,
   isKnownFeature,
   normalizeLogin,
@@ -110,5 +111,106 @@ describe("handleFeatures", () => {
       { sessionTokens: ["session-token"] },
     );
     expect(await response.json()).toEqual({ features: [] });
+  });
+});
+
+describe("handleJoinFeature", () => {
+  function joinRequest(token?: string, body?: unknown): Request {
+    return new Request(
+      "https://api.betterintra.com/api/v1/private/features/join",
+      {
+        method: "POST",
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "Content-Type": "application/json",
+        },
+        body: body !== undefined ? JSON.stringify(body) : "{}",
+      },
+    );
+  }
+
+  function joinEnv(state: { enabled: number } | null) {
+    const inserts: { sql: string; args: unknown[] }[] = [];
+    const d1 = {
+      prepare(sql: string) {
+        return {
+          bind(...args: unknown[]) {
+            return {
+              first: async () =>
+                sql.includes("FROM feature_state") ? state : null,
+              run: async () => {
+                if (sql.includes("INSERT INTO user_features")) {
+                  inserts.push({ sql, args });
+                }
+                return { success: true };
+              },
+            };
+          },
+        };
+      },
+    };
+    return {
+      env: {
+        BETTER_INTRA_KV: {} as unknown as KVNamespace,
+        better_intra_d1: d1 as unknown as D1Database,
+        better_intra_images: {} as R2Bucket,
+        CLIENT_ID: "id",
+        CLIENT_SECRET: "secret",
+      } as Env,
+      inserts,
+    };
+  }
+
+  it("rejects missing/invalid sessions and wrong methods", async () => {
+    const { env: e } = joinEnv(null);
+    expect((await handleJoinFeature(joinRequest(), e, null)).status).toBe(401);
+    expect(
+      (await handleJoinFeature(joinRequest("nope"), e, data)).status,
+    ).toBe(401);
+    expect(
+      (
+        await handleJoinFeature(
+          new Request("https://x/api/v1/private/features/join", {
+            method: "GET",
+          }),
+          e,
+          data,
+        )
+      ).status,
+    ).toBe(405);
+  });
+
+  it("rejects unknown features", async () => {
+    const { env: e } = joinEnv(null);
+    const response = await handleJoinFeature(
+      joinRequest("session-token", { feature: "nope" }),
+      e,
+      data,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("rejects a globally disabled feature", async () => {
+    const { env: e, inserts } = joinEnv({ enabled: 0 });
+    const response = await handleJoinFeature(
+      joinRequest("session-token", { feature: "v2" }),
+      e,
+      data,
+    );
+    expect(response.status).toBe(403);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("adds the login to the allowlist", async () => {
+    const { env: e, inserts } = joinEnv(null);
+    const response = await handleJoinFeature(
+      joinRequest("session-token", { feature: "v2" }),
+      e,
+      data,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, features: ["v2"] });
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].args).toEqual(["jdoe", "v2"]);
   });
 });
